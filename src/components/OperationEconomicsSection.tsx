@@ -1,0 +1,189 @@
+import { useState } from "react";
+import { Card } from "@/components/ui/card";
+import type { LogisticsResult } from "@/lib/cement-logistics";
+import {
+  calculateOperationEconomics, readOperationEconomics,
+  type Amount, type Money, type OperationEconomics, type Price, type Season, type VatMode,
+} from "@/lib/operation-economics";
+
+const storageKey = "deallsoft:operation-economics:v1";
+const inputClass = "h-8 w-full rounded border border-border bg-background px-2 text-sm";
+const currency = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
+const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const valueText = (value: Amount, unit: string) => value === null ? "—" : `${decimal.format(value)} ${unit}`;
+
+function initialEconomics() {
+  try {
+    return readOperationEconomics(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
+  } catch {
+    return readOperationEconomics(null);
+  }
+}
+
+function NumberField({ label, value, onChange, placeholder, max }: {
+  label: string; value: Amount; onChange: (value: Amount) => void; placeholder?: string; max?: number;
+}) {
+  return (
+    <label className="block space-y-1 text-xs">
+      <span className="text-muted-foreground">{label}</span>
+      <input className={inputClass} type="number" step="any" min={0} max={max} value={value ?? ""}
+        placeholder={placeholder ?? "Не задано"} onChange={event => {
+          const number = event.target.valueAsNumber;
+          if (!Number.isFinite(number)) onChange(null);
+          else if (number >= 0 && (max === undefined || number <= max)) onChange(number);
+        }} />
+    </label>
+  );
+}
+
+function PriceFields({ label, price, onChange }: { label: string; price: Price; onChange: (value: Price) => void }) {
+  return (
+    <fieldset className="grid gap-2 sm:grid-cols-3">
+      <legend className="mb-1 text-xs font-medium">{label}</legend>
+      <NumberField label="Ставка, ₽" value={price.amount} onChange={amount => onChange({ ...price, amount })} />
+      <label className="block space-y-1 text-xs">
+        <span className="text-muted-foreground">Как введена ставка</span>
+        <select className={inputClass} value={price.vat} onChange={event => onChange({ ...price, vat: event.target.value as VatMode })}>
+          <option value="gross">С НДС</option><option value="net">Без НДС, начислить</option><option value="none">Не облагается НДС</option>
+        </select>
+      </label>
+      {price.vat !== "none" && <NumberField label="Ставка НДС, %" max={100} value={price.vatRate}
+        onChange={vatRate => { if (vatRate !== null) onChange({ ...price, vatRate }); }} />}
+    </fieldset>
+  );
+}
+
+const moneyText = (value: Money | null) =>
+  value ? `${currency.format(value.net)} без НДС · ${currency.format(value.gross)} с НДС` : "Не рассчитано";
+
+export default function OperationEconomicsSection({ plan }: { plan: LogisticsResult }) {
+  const [inputs, setInputs] = useState(initialEconomics);
+  const [memoryOnly, setMemoryOnly] = useState(false);
+  const update = (patch: Partial<OperationEconomics>) => {
+    const next = { ...inputs, ...patch };
+    setInputs(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+      setMemoryOnly(false);
+    } catch { setMemoryOnly(true); }
+  };
+  const total = calculateOperationEconomics(inputs, plan.scheme, plan.equipment, plan.personnel);
+  const { season } = inputs;
+  const seasonName = season === "winter" ? "Зима" : "Лето";
+  const commonField = (field: "distance" | "roadHours" | "workHours" | "idleHours" | "paidHours", label: string) =>
+    <NumberField label={label} value={inputs[field]} onChange={value => update({ [field]: value })} />;
+
+  return (
+    <Card className="space-y-4 p-4" aria-labelledby="operation-economics-title">
+      <div>
+        <h3 id="operation-economics-title" className="font-semibold">Себестоимость выезда</h3>
+        <p className="mt-1 text-xs text-muted-foreground">Количество машин и людей берётся из состава техники и бригады выше. Введите свои нормы и ставки.</p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <label className="block space-y-1 text-xs">
+          <span className="text-muted-foreground">Сезон операции</span>
+          <select className={inputClass} value={season} onChange={event => update({ season: event.target.value as Season })}>
+            <option value="summer">Лето</option><option value="winter">Зима</option>
+          </select>
+        </label>
+        {commonField("distance", "Плечо в одну сторону, км")}
+        {commonField("roadHours", "Время в пути туда и обратно, ч")}
+        {commonField("workHours", "Работа на объекте, ч на машину")}
+        {commonField("idleHours", "Холостой ход, ч на машину")}
+        {commonField("paidHours", "Оплачиваемое время, ч на человека")}
+      </div>
+      <p className="text-xs text-muted-foreground">Пробег считается туда и обратно. Часы работы и холостого хода вводятся отдельно. Для неиспользуемого режима укажите 0.</p>
+      <PriceFields label="Топливо, ₽/л" price={inputs.fuel} onChange={fuel => update({ fuel })} />
+
+      <div className="grid gap-2 sm:grid-cols-3" aria-label="Итого по выезду">
+        {([
+          ["Затраты без НДС", total.total.net], ["НДС", total.total.vat], ["Затраты с НДС", total.total.gross],
+        ] as const).map(([label, amount]) => (
+          <div className="rounded-md border bg-muted/40 p-3" key={label}>
+            <div className="text-xs text-muted-foreground">{label}</div>
+            <div className="mt-1 font-semibold tabular-nums">{currency.format(amount)}</div>
+          </div>
+        ))}
+      </div>
+      {total.incomplete > 0 && (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+          Промежуточный итог по заполненным данным. Требуют заполнения позиций: {total.incomplete}.
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        {seasonName} · Пробег парка {valueText(total.distance, "км")} · Топливо {valueText(total.litres, "л")}
+      </p>
+
+      <section aria-label="Затраты по технике" className="space-y-2">
+        <h4 className="text-sm font-semibold">Затраты по технике</h4>
+        {total.equipment.map(row => {
+          const { config } = row;
+          const rates = config.rates[season];
+          const change = (patch: Partial<typeof config>) =>
+            update({ machines: { ...inputs.machines, [row.key]: { ...config, ...patch } } });
+          return (
+            <details key={row.key} className="rounded-md border border-border p-3">
+              <summary className="cursor-pointer text-sm">
+                <span className="font-medium">{row.name} · {row.count} шт.</span>
+                <span className="ml-2 text-xs text-muted-foreground">{moneyText(row.total)}</span>
+              </summary>
+              <div className="mt-3 space-y-3">
+                <fieldset className="grid gap-2 sm:grid-cols-3">
+                  <legend className="mb-1 text-xs font-medium">Нормы топлива · {seasonName}</legend>
+                  {row.vehicle && <NumberField label="В пути, л/100 км" value={rates.road} onChange={road =>
+                    change({ rates: { ...config.rates, [season]: { ...rates, road } } })} />}
+                  <NumberField label="При работе, л/ч" value={rates.working} onChange={working =>
+                    change({ rates: { ...config.rates, [season]: { ...rates, working } } })} />
+                  <NumberField label="На холостом ходу, л/ч" value={rates.idle} onChange={idle =>
+                    change({ rates: { ...config.rates, [season]: { ...rates, idle } } })} />
+                </fieldset>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <NumberField label="Работа, ч на эту машину" value={config.workHours} onChange={workHours => change({ workHours })}
+                    placeholder={valueText(inputs.workHours, "ч")} />
+                  <NumberField label="Холостой ход, ч на эту машину" value={config.idleHours} onChange={idleHours => change({ idleHours })}
+                    placeholder={valueText(inputs.idleHours, "ч")} />
+                </div>
+                <PriceFields label="Себестоимость машино-часа без топлива и экипажа, ₽/ч"
+                  price={config.hourly} onChange={hourly => change({ hourly })} />
+                <div className="space-y-1 text-xs text-muted-foreground">
+                  <p>Пробег {valueText(row.distance, "км")} · Машино-часы {valueText(row.machineHours, "ч")}</p>
+                  <p>Топливо в пути {valueText(row.roadLitres, "л")} · В работе {valueText(row.workLitres, "л")} · На холостом ходу {valueText(row.idleLitres, "л")}</p>
+                  <p>Стоимость топлива — {moneyText(row.fuel)}</p>
+                  <p>Стоимость машино-часов — {moneyText(row.service)}</p>
+                </div>
+              </div>
+            </details>
+          );
+        })}
+      </section>
+
+      <section aria-label="Затраты на персонал" className="space-y-2">
+        <h4 className="text-sm font-semibold">Затраты на персонал</h4>
+        <p className="text-xs text-muted-foreground">Ставка за час на одного человека. Введите полную часовую стоимость для работодателя, если учитываете в ней начисления. На оплату труда НДС не начисляется.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {total.personnel.map(row => {
+            const change = (patch: Partial<typeof row.config>) =>
+              update({ people: { ...inputs.people, [row.key]: { ...row.config, ...patch } } });
+            return (
+              <fieldset key={row.key} className="rounded-md border border-border p-2">
+                <legend className="px-1 text-xs font-medium">{row.role} · {row.count} чел.</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  <NumberField label="Ставка, ₽/чел.-ч" value={row.config.hourly} onChange={hourly => change({ hourly })} />
+                  <NumberField label="Часы на человека" value={row.config.hours} onChange={hours => change({ hours })}
+                    placeholder={valueText(inputs.paidHours, "ч")} />
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {valueText(row.hours, "чел.-ч")} · {row.cost ? currency.format(row.cost.gross) : "Не рассчитано"}
+                </p>
+              </fieldset>
+            );
+          })}
+        </div>
+      </section>
+
+      <p className="text-xs text-muted-foreground">
+        В сумму входят техника, топливо и персонал. {memoryOnly ? "Браузер не смог сохранить ставки после закрытия страницы." : "Расценки и параметры сохраняются в этом браузере."}
+      </p>
+    </Card>
+  );
+}
