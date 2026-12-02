@@ -412,9 +412,16 @@ export interface SafeTimeResults {
   isSafe: boolean;
 }
 
+interface CementingMaterialItem {
+  name: string;
+  amount: number;
+  unit: string;
+  pricingName?: string;
+}
+
 export interface MaterialSummary {
-  cementItems: { name: string; amount: number; unit: string }[];
-  bufferItems: { name: string; amount: number; unit: string }[];
+  cementItems: CementingMaterialItem[];
+  bufferItems: CementingMaterialItem[];
   equipmentItems: EquipmentMaterialItem[];
   waterForBuffers: number; // м³
   waterForCement: number; // м³
@@ -1145,8 +1152,8 @@ export function calculateMaterials(
   buffers: BufferFluid[],
   wellData: WellData,
 ): MaterialSummary {
-  const cementItems: { name: string; amount: number; unit: string }[] = [];
-  const bufferItems: { name: string; amount: number; unit: string }[] = [];
+  const cementItems: CementingMaterialItem[] = [];
+  const bufferItems: CementingMaterialItem[] = [];
   let waterForCement = 0;
   let waterForBuffers = 0;
 
@@ -1164,7 +1171,7 @@ export function calculateMaterials(
         const computedMassKg = a.percentage > 0 ? calculateAdditiveMass(a.percentage, pctType, dryMassKg) : a.massKg;
         const label = pctType === 'bwob' ? `${a.percentage}% bwob` : `${a.percentage}% bwoc`;
         if (a.name && computedMassKg > 0) {
-          cementItems.push({ name: `  ${materialLabel(a)} (${label})`, amount: computedMassKg, unit: "кг" });
+          cementItems.push({ name: `  ${materialLabel(a)} (${label})`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a) });
         }
       });
     }
@@ -1180,7 +1187,7 @@ export function calculateMaterials(
       const computedMassKg = a.percentage > 0 ? (a.percentage / 100) * bufferMassKg : a.massKg;
       if (computedMassKg > 0) additivesVolumeM3 += computedMassKg / (a.specificGravity && a.specificGravity > 0 ? a.specificGravity * 1000 : 1200);
       if (a.name && computedMassKg > 0) {
-        bufferItems.push({ name: `  ${materialLabel(a)}${a.percentage > 0 ? ` (${a.percentage}% от массы буфера)` : " (доза в кг)"}`, amount: computedMassKg, unit: "кг" });
+        bufferItems.push({ name: `  ${materialLabel(a)}${a.percentage > 0 ? ` (${a.percentage}% от массы буфера)` : " (доза в кг)"}`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a) });
       }
     });
     waterForBuffers += Math.max(0, b.volume - additivesVolumeM3);

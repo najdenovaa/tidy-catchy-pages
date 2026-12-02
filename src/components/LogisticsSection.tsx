@@ -102,8 +102,6 @@ export default function LogisticsSection({ pressure, materials, slurries, settin
         </Card>
       </div>
 
-      <OperationEconomicsSection plan={r} />
-
       <Card className="p-4 space-y-2"><h3 className="font-semibold">Схема расстановки оборудования</h3><p className="text-xs">Вид сверху. Каждая машина показана отдельно. В классике вода поступает в ЦА затворения, сухой цемент из СМН - в воронку; готовый раствор из осреднительной ёмкости откачивают отдельные ЦА. СКЦ подключена к конечной нагнетательной линии.</p><div className="overflow-x-auto"><div className="min-w-[760px]" dangerouslySetInnerHTML={{__html:cementFleetLayout(r,s)}}/></div></Card>
       <Card className="p-4 space-y-2">
         <h3 className="font-semibold text-sm">Потребность в нагнетательных машинах по Q-P</h3>
@@ -134,6 +132,7 @@ export default function LogisticsSection({ pressure, materials, slurries, settin
         </table>
         {r.notes.map((n) => <div key={n} className="text-xs text-amber-700 dark:text-amber-500">⚠ {n}</div>)}
       </Card>
+      <OperationEconomicsSection plan={r} materials={materials} />
     </div>
   );
 }
