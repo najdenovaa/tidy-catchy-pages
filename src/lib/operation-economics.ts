@@ -1,4 +1,5 @@
 import type { LogisticsResult } from './cement-logistics';
+import type { MaterialSummary } from './cementing-calculations';
 
 export type Season = 'summer' | 'winter';
 export type VatMode = 'none' | 'net' | 'gross';
@@ -12,12 +13,26 @@ export interface MachineCosts {
   hourly: Price;
 }
 export interface PersonCosts { hours: Amount; hourly: Amount }
+interface ServiceCosts { hours: Amount; hourly: Price }
+export const operationServices = [
+  { id: 'laboratory', name: 'Лаборатория' },
+  { id: 'plant', name: 'Цементный завод' },
+] as const;
+export const operationMaterialGroups = [
+  { id: 'equipment', name: 'Оснастка' },
+  { id: 'chemicals', name: 'Химия' },
+  { id: 'cement', name: 'Цементы' },
+] as const;
+const defaultOverheadPercent = 12;
 export interface OperationEconomics {
   season: Season;
   distance: Amount;
   fuel: Price;
   machines: Record<string, MachineCosts>;
   people: Record<string, PersonCosts>;
+  materialPrices: Record<string, Price>;
+  services: Record<(typeof operationServices)[number]['id'], ServiceCosts>;
+  overheadPercent: number;
 }
 export interface Money { net: number; vat: number; gross: number }
 export const averageTravelSpeedKmh = 45;
@@ -55,6 +70,11 @@ function readRows<T>(input: unknown, read: (input: unknown) => T): Record<string
 
 export function readOperationEconomics(input: unknown, discardLegacyHours = false): OperationEconomics {
   const x = record(input);
+  const services = record(x.services);
+  const readService = (id: string): ServiceCosts => {
+    const service = record(services[id]);
+    return { hours: 'hours' in service ? amount(service.hours) : 1, hourly: readPrice(service.hourly, 'gross') };
+  };
   return {
     season: x.season === 'winter' ? 'winter' : 'summer',
     distance: amount(x.distance), fuel: readPrice(x.fuel, 'gross'),
@@ -70,6 +90,11 @@ export function readOperationEconomics(input: unknown, discardLegacyHours = fals
       const p = record(row);
       return { hours: discardLegacyHours ? null : amount(p.hours), hourly: amount(p.hourly) };
     }),
+    materialPrices: Object.fromEntries(Object.entries(record(x.materialPrices))
+      .filter(([key]) => key.startsWith('['))
+      .map(([key, price]) => [key, readPrice(price, 'gross')])),
+    services: { laboratory: readService('laboratory'), plant: readService('plant') },
+    overheadPercent: amount(x.overheadPercent) ?? defaultOverheadPercent,
   };
 }
 
@@ -166,4 +191,42 @@ export function calculateOperationEconomics(
   return { equipment, personnel, incomplete, travelHours, siteHours, cementHours, paidHours, total: sumMoney([
     ...equipment.flatMap(row => [row.fuel, row.service]), ...personnel.map(row => row.cost),
   ]), litres: sum(equipment.map(row => row.litres)), distance: sum(equipment.map(row => row.distance)) };
+}
+
+export function calculateFullOperationCost(
+  inputs: OperationEconomics, fleetCost: Money, materials: MaterialSummary,
+) {
+  const chemistry = [...materials.cementItems, ...materials.bufferItems].filter(item => item.unit === 'кг');
+  const groups = {
+    equipment: materials.equipmentItems,
+    chemicals: chemistry,
+    cement: materials.cementItems.filter(item => item.unit === 'т'),
+  };
+  const materialGroups = operationMaterialGroups.map(group => {
+    const lines = new Map<string, { key: string; name: string; unit: string; amount: number }>();
+    for (const item of groups[group.id]) {
+      if (!Number.isFinite(item.amount) || item.amount <= 0) continue;
+      const name = ('pricingName' in item && item.pricingName ? item.pricingName : item.name).trim();
+      const manufacturer = 'manufacturer' in item ? item.manufacturer : undefined;
+      const key = JSON.stringify([group.id, name, item.unit, manufacturer]);
+      const line = lines.get(key);
+      if (line) line.amount += item.amount;
+      else lines.set(key, { key, name: manufacturer ? `${name} · ${manufacturer}` : name, unit: item.unit, amount: item.amount });
+    }
+    return {
+      ...group, lines: [...lines.values()].map(item => {
+        const price = inputs.materialPrices[item.key] ?? emptyPrice('gross');
+        return { ...item, price, cost: lineMoney(item.amount, price) };
+      }),
+    };
+  });
+  const services = operationServices.map(item => {
+    const config = inputs.services[item.id];
+    return { ...item, config, cost: lineMoney(config.hours, config.hourly) };
+  });
+  const costs = [...materialGroups.flatMap(group => group.lines.map(line => line.cost)), ...services.map(item => item.cost)];
+  const direct = sumMoney([fleetCost, ...costs]);
+  const overhead = roundMoney(direct.net * inputs.overheadPercent / 100);
+  const total = sumMoney([direct, { net: overhead, vat: 0, gross: overhead }]);
+  return { materialGroups, services, direct, overhead, total, incomplete: costs.filter(cost => cost === null).length };
 }

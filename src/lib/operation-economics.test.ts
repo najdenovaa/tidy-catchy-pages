@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateOperationEconomics, lineMoney, readOperationEconomics } from './operation-economics';
+import { calculateFullOperationCost, calculateOperationEconomics, lineMoney, readOperationEconomics } from './operation-economics';
 
 const fleet = [{ id: 'main', name: 'ЦА-320', count: 3, recommendedCount: 3, note: '', vehicle: true }];
 const crew = [{ id: 'engineer', role: 'Инженер', count: 2, recommendedCount: 2 }];
@@ -78,4 +78,38 @@ describe('operation economics', () => {
     expect(lineMoney(1, { amount: 100, vat: 'gross', vatRate: 22 })).toEqual({ net: 81.97, vat: 18.03, gross: 100 });
     expect(lineMoney(0, { amount: null, vat: 'gross', vatRate: 22 })).toEqual({ net: 0, vat: 0, gross: 0 });
   });
+});
+
+it('prices the material inventory and adds editable service hours and 12% overhead to the operation', () => {
+  const materials = {
+    cementItems: [
+      { name: 'ПЦТ', amount: 2, unit: 'т' },
+      { name: 'Реагент (1% bwoc)', pricingName: 'Реагент', amount: 4, unit: 'кг' },
+    ],
+    bufferItems: [
+      { name: 'Буфер', amount: 10, unit: 'м³' },
+      { name: 'Реагент (доза в кг)', pricingName: 'Реагент', amount: 6, unit: 'кг' },
+    ],
+    equipmentItems: [{ name: 'Центратор', amount: 3, unit: 'шт', manufacturer: 'Аврора' }],
+    waterForBuffers: 0, waterForCement: 0, waterReserve: 0, waterTotal: 0,
+  };
+  const fleetCost = { net: 1000, vat: 220, gross: 1220 };
+  const draft = calculateFullOperationCost(readOperationEconomics(null), fleetCost, materials);
+  expect(draft.incomplete).toBe(5);
+  expect(draft.services.map(item => item.config.hours)).toEqual([1, 1]);
+  expect(draft.materialGroups.map(group => group.lines.map(item => item.amount))).toEqual([[3], [10], [2]]);
+  const settings = readOperationEconomics({
+    materialPrices: Object.fromEntries(draft.materialGroups.flatMap(group => group.lines.map(item =>
+      [item.key, { amount: 100, vat: 'net', vatRate: 22 }]))),
+    services: {
+      laboratory: { hours: 2, hourly: { amount: 100, vat: 'none' } },
+      plant: { hours: 1, hourly: { amount: 122, vat: 'gross', vatRate: 22 } },
+    },
+  });
+  const result = calculateFullOperationCost(settings, fleetCost, materials);
+  expect(result.incomplete).toBe(0);
+  expect(result.direct).toEqual({ net: 2800, vat: 572, gross: 3372 });
+  expect(result.overhead).toBe(336);
+  expect(result.total).toEqual({ net: 3136, vat: 572, gross: 3708 });
+  expect(calculateFullOperationCost({ ...settings, overheadPercent: 0 }, fleetCost, materials).total).toEqual(result.direct);
 });
