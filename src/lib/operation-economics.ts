@@ -1,4 +1,4 @@
-import type { FleetEquipment, FleetPersonnel } from './cement-logistics';
+import type { LogisticsResult } from './cement-logistics';
 
 export type Season = 'summer' | 'winter';
 export type VatMode = 'none' | 'net' | 'gross';
@@ -15,15 +15,12 @@ export interface PersonCosts { hours: Amount; hourly: Amount }
 export interface OperationEconomics {
   season: Season;
   distance: Amount;
-  roadHours: Amount;
-  workHours: Amount;
-  idleHours: Amount;
-  paidHours: Amount;
   fuel: Price;
   machines: Record<string, MachineCosts>;
   people: Record<string, PersonCosts>;
 }
 export interface Money { net: number; vat: number; gross: number }
+export const averageTravelSpeedKmh = 45;
 
 const defaultVatRate = 22;
 const emptyPrice = (vat: VatMode): Price => ({ amount: null, vat, vatRate: defaultVatRate });
@@ -56,22 +53,22 @@ function readRows<T>(input: unknown, read: (input: unknown) => T): Record<string
     .map(([key, row]) => [key, read(row)]));
 }
 
-export function readOperationEconomics(input: unknown): OperationEconomics {
+export function readOperationEconomics(input: unknown, discardLegacyHours = false): OperationEconomics {
   const x = record(input);
   return {
     season: x.season === 'winter' ? 'winter' : 'summer',
-    distance: amount(x.distance), roadHours: amount(x.roadHours), workHours: amount(x.workHours),
-    idleHours: amount(x.idleHours), paidHours: amount(x.paidHours), fuel: readPrice(x.fuel, 'gross'),
+    distance: amount(x.distance), fuel: readPrice(x.fuel, 'gross'),
     machines: readRows(x.machines, row => {
       const m = record(row), rates = record(m.rates);
       return {
         rates: { summer: readRates(rates.summer), winter: readRates(rates.winter) },
-        workHours: amount(m.workHours), idleHours: amount(m.idleHours), hourly: readPrice(m.hourly, 'none'),
+        workHours: discardLegacyHours ? null : amount(m.workHours),
+        idleHours: discardLegacyHours ? null : amount(m.idleHours), hourly: readPrice(m.hourly, 'none'),
       };
     }),
     people: readRows(x.people, row => {
       const p = record(row);
-      return { hours: amount(p.hours), hourly: amount(p.hourly) };
+      return { hours: discardLegacyHours ? null : amount(p.hours), hourly: amount(p.hourly) };
     }),
   };
 }
@@ -103,35 +100,70 @@ function product(a: Amount, b: Amount): Amount {
 const sum = (values: Amount[]): Amount =>
   values.some(value => value === null) ? null : values.reduce<number>((total, value) => total + (value ?? 0), 0);
 
+function machineSchedule(
+  id: string, season: Season, site: Amount, cement: Amount, pumping: Amount,
+): { work: Amount; idle: Amount; mode: string } {
+  const remaining = (work: Amount): Amount =>
+    site === null || work === null ? null : Math.max(0, site - work);
+  const standby = (work: Amount): Amount => season === 'summer' ? 0 : remaining(work);
+  switch (id) {
+    case 'main':
+      return { work: pumping, idle: standby(pumping), mode: 'Опрессовка и цикл закачки' };
+    case 'mixer':
+    case 'bulk':
+      return { work: cement, idle: standby(cement), mode: 'Затворение и подача цемента' };
+    case 'blend-ca':
+      return { work: cement, idle: remaining(cement), mode: 'Затворение цемента, в остальное время холостой ход' };
+    case 'averaging':
+      return { work: cement, idle: 0, mode: 'Осреднение при закачке цемента' };
+    case 'skc':
+    case 'manifold':
+      return { work: 0, idle: site, mode: 'Холостой ход на объекте' };
+    case 'reserve-ca':
+      return { work: 0, idle: standby(0), mode: 'Ожидание на объекте' };
+    case 'support-ca':
+      return { work: 0, idle: standby(0), mode: 'Ожидание на объекте. При подключении ЦА укажите фактические часы работы' };
+    default:
+      return { work: null, idle: null, mode: 'Режим на объекте задаётся вручную' };
+  }
+}
+
 export function calculateOperationEconomics(
-  inputs: OperationEconomics, scheme: string, fleet: FleetEquipment[], crew: FleetPersonnel[],
+  inputs: OperationEconomics, plan: Pick<LogisticsResult, 'scheme' | 'operationTiming' | 'equipment' | 'personnel'>,
 ) {
-  const equipment = fleet.filter(machine => machine.count > 0).map(machine => {
-    const key = `${scheme}:${machine.id}`;
+  const timing = plan.operationTiming;
+  const siteHours = product(timing.siteMinutes, 1 / 60);
+  const cementHours = product(timing.cementMinutes, 1 / 60);
+  const pumpingHours = product(sum([timing.pumpingMinutes, timing.pressureTestMinutes]), 1 / 60);
+  const travelHours = product(inputs.distance, 2 / averageTravelSpeedKmh);
+  const paidHours = sum([travelHours, siteHours]);
+  const equipment = plan.equipment.filter(machine => machine.count > 0).map(machine => {
+    const key = `${plan.scheme}:${machine.id}`;
     const config = inputs.machines[key] ?? defaultMachineCosts();
     const rates = config.rates[inputs.season];
     const distance = machine.vehicle ? product(inputs.distance, 2 * machine.count) : 0;
-    const travel = machine.vehicle ? inputs.roadHours : 0;
-    const work = config.workHours ?? inputs.workHours, idle = config.idleHours ?? inputs.idleHours;
+    const travel = machine.vehicle ? travelHours : 0;
+    const automatic = machineSchedule(machine.id, inputs.season, siteHours, cementHours, pumpingHours);
+    const work = config.workHours ?? automatic.work, idle = config.idleHours ?? automatic.idle;
     const roadLitres = product(distance, product(rates.road, .01));
     const workLitres = product(product(work, machine.count), rates.working);
     const idleLitres = product(product(idle, machine.count), rates.idle);
     const litres = sum([roadLitres, workLitres, idleLitres]);
     const machineHours = product(sum([travel, work, idle]), machine.count);
     const fuel = lineMoney(litres, inputs.fuel), service = lineMoney(machineHours, config.hourly);
-    return { ...machine, key, config, distance, machineHours, roadLitres, workLitres, idleLitres, litres,
+    return { ...machine, key, config, distance, machineHours, roadLitres, workLitres, idleLitres, litres, automatic, work, idle,
       fuel, service, total: fuel && service ? sumMoney([fuel, service]) : null };
   });
-  const personnel = crew.filter(person => person.count > 0).map(person => {
-    const key = `${scheme}:${person.id}`;
+  const personnel = plan.personnel.filter(person => person.count > 0).map(person => {
+    const key = `${plan.scheme}:${person.id}`;
     const config = inputs.people[key] ?? defaultPersonCosts();
-    const hours = product(config.hours ?? inputs.paidHours, person.count);
+    const hours = product(config.hours ?? paidHours, person.count);
     const cost = lineMoney(hours, { amount: config.hourly, vat: 'none', vatRate: 0 });
     return { ...person, key, config, hours, cost };
   });
   const incomplete = equipment.filter(row => row.total === null || row.distance === null || row.litres === null || row.machineHours === null).length
     + personnel.filter(row => row.cost === null || row.hours === null).length;
-  return { equipment, personnel, incomplete, total: sumMoney([
+  return { equipment, personnel, incomplete, travelHours, siteHours, cementHours, paidHours, total: sumMoney([
     ...equipment.flatMap(row => [row.fuel, row.service]), ...personnel.map(row => row.cost),
   ]), litres: sum(equipment.map(row => row.litres)), distance: sum(equipment.map(row => row.distance)) };
 }

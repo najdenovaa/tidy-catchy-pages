@@ -17,6 +17,9 @@ export const DEFAULT_LOGISTICS:LogisticsSettings={scheme:'classic',unitName:'Ц�
   tankerM3:10,reserveUnits:1,rigUpMin:90,rigDownMin:60,waterSource:'rig',supportUnitName:'ЦА-320',supportPowerKW:100,supportMaxPressureMPa:32,supportMaxRateLps:23};
 export interface FleetEquipment {id:string;name:string;count:number;recommendedCount:number;note:string;vehicle:boolean;}
 export interface FleetPersonnel {id:string;role:string;count:number;recommendedCount:number;}
+export interface FleetOperationTiming {
+  siteMinutes:number|null; pumpingMinutes:number|null; cementMinutes:number|null; pressureTestMinutes:number;
+}
 export interface LogisticsResult {
   scheme:FleetScheme;feasible:boolean;mixingSystems:number;workingPumps:number;
   dryFeedTmin:number;bulkPayloadT:number;bulkStockCount:number;bulkFeedCount:number;bulkTrucks:number;
@@ -25,6 +28,7 @@ export interface LogisticsResult {
   unitsForMixing:number;unitsWorking:number;unitsTotal:number;mixers:number;blendT:number;peakHydPowerKW:number;overPressure:boolean;maxSurfaceMPa:number;
   waterM3:number;tankers:number;equipment:FleetEquipment[];personnel:FleetPersonnel[];
   timeline:{step:string;durationMin:number;startMin:number}[];unitsProfile:{time:number;units:number;stage:string}[];lineTestMPa:number;notes:string[];
+  operationTiming:FleetOperationTiming;
   mainUnits:number;supportUnits:number;mixingCA:number;dischargeUnits:number;requiresManifold:boolean;reserveCA:number;totalVehicles:number;totalPeople:number;
 }
 const ceil=(v:number)=>Math.max(0,Math.ceil(v-1e-9));
@@ -125,8 +129,15 @@ export function planLogistics(pressure:PressureProfileResult,materials:MaterialS
   else notes.push(s.waterSource==='rig'?`Вода ${waterM3.toFixed(1)} м³ поступает с буровой в смесительную систему. Готовый раствор откачивается нагнетательными машинами; отдельный блок манифольдов нужен при объединении нескольких рабочих машин.`:'Вода поступает из выбранных автоцистерн в смеситель; цементный раствор закачивается через манифольд в скважину.');
   const lineTestMPa=Math.min(s.unitMaxPressureMPa,Math.ceil(maxSurf*1.5));
   if(maxSurf*1.5>s.unitMaxPressureMPa)notes.push('Полуторакратное рабочее давление выше предела основного агрегата: ограниченное значение испытания не подтверждает достаточность опрессовки обвязки.');
+  const pressureTestMinutes=15, releaseMinutes=15;
+  const process=pressure.processContract;
+  const pumpingMinutes=process?.canRun?process.totalTimeMin:null;
+  const cementMinutes=process?.canRun?process.stages.filter(stage=>stage.kind==='cement').reduce<number|null>(
+    (total, stage)=>total===null||stage.durationMin===null?null:total+stage.durationMin,0):null;
+  const operationTiming:FleetOperationTiming={pumpingMinutes,cementMinutes,pressureTestMinutes,
+    siteMinutes:pumpingMinutes===null?null:s.rigUpMin+pressureTestMinutes+pumpingMinutes+releaseMinutes+s.rigDownMin};
   const timeline:LogisticsResult['timeline']=[];let t=0;
-  for(const [step,d] of [['Расстановка техники, обвязка, инструктаж',s.rigUpMin],[`Испытание нагнетательных линий на ${lineTestMPa} МПа`,15],['Закачка буферов, затворение цемента и продавка',pressure.points.at(-1)?.time??0],['Проверка обратного клапана, сброс давления',15],['Промывка и демонтаж обвязки',s.rigDownMin]] as [string,number][]){timeline.push({step,durationMin:d,startMin:t});t+=d;}
+  for(const [step,d] of [['Расстановка техники, обвязка, инструктаж',s.rigUpMin],[`Испытание нагнетательных линий на ${lineTestMPa} МПа`,pressureTestMinutes],['Закачка буферов, цемента, промывка ЛВД и продавка',pumpingMinutes??pressure.stopTime??pressure.points.at(-1)?.time??0],['Проверка обратного клапана, сброс давления',releaseMinutes],['Промывка и демонтаж обвязки',s.rigDownMin]] as [string,number][]){timeline.push({step,durationMin:d,startMin:t});t+=d;}
   const unitsWorking=mainUnits+supportUnits+mixingCA;
-  return{scheme,feasible,mixingSystems,workingPumps:mainUnits*s.pumpsPerUnit!+supportUnits+mixingCA,dryFeedTmin,bulkPayloadT,bulkStockCount,bulkFeedCount,bulkTrucks,onePumpOutRateLps,onePumpOutMeetsPeak:onePumpOutRateLps>=peakAt.rateLps-1e-6,unitRateAt,peakUnitsHydraulic:peak,peakAt,unitsForMixing,unitsWorking,unitsTotal:unitsWorking+reserveCA,mixers,blendT,peakHydPowerKW:peakPower,overPressure:maxSurf>s.unitMaxPressureMPa,maxSurfaceMPa:maxSurf,waterM3,tankers,equipment,personnel,timeline,unitsProfile,lineTestMPa,notes,mainUnits,supportUnits,mixingCA,dischargeUnits,requiresManifold,reserveCA,totalVehicles:equipment.filter(x=>x.vehicle).reduce((sum,x)=>sum+x.count,0),totalPeople:personnel.reduce((sum,x)=>sum+x.count,0)};
+  return{scheme,feasible,mixingSystems,workingPumps:mainUnits*s.pumpsPerUnit!+supportUnits+mixingCA,dryFeedTmin,bulkPayloadT,bulkStockCount,bulkFeedCount,bulkTrucks,onePumpOutRateLps,onePumpOutMeetsPeak:onePumpOutRateLps>=peakAt.rateLps-1e-6,unitRateAt,peakUnitsHydraulic:peak,peakAt,unitsForMixing,unitsWorking,unitsTotal:unitsWorking+reserveCA,mixers,blendT,peakHydPowerKW:peakPower,overPressure:maxSurf>s.unitMaxPressureMPa,maxSurfaceMPa:maxSurf,waterM3,tankers,equipment,personnel,timeline,operationTiming,unitsProfile,lineTestMPa,notes,mainUnits,supportUnits,mixingCA,dischargeUnits,requiresManifold,reserveCA,totalVehicles:equipment.filter(x=>x.vehicle).reduce((sum,x)=>sum+x.count,0),totalPeople:personnel.reduce((sum,x)=>sum+x.count,0)};
 }
