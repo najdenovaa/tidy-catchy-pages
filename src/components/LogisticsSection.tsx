@@ -17,7 +17,10 @@ interface Props {
 }
 
 const f = (v: number, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : "—");
-const hm = (min: number) => `${Math.floor(min / 60)} ч ${String(Math.round(min % 60)).padStart(2, "0")} мин`;
+const hm = (min: number) => {
+  const roundedMinutes = Math.round(min);
+  return `${Math.floor(roundedMinutes / 60)} ч ${String(roundedMinutes % 60).padStart(2, "0")} мин`;
+};
 
 export default function LogisticsSection({ pressure, materials, slurries, settings, onSettingsChange }: Props) {
   const s=normalizeLogisticsSettings(settings??DEFAULT_LOGISTICS);

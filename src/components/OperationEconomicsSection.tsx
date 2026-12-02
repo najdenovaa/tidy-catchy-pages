@@ -2,19 +2,22 @@ import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import type { LogisticsResult } from "@/lib/cement-logistics";
 import {
-  calculateOperationEconomics, readOperationEconomics,
+  averageTravelSpeedKmh, calculateOperationEconomics, readOperationEconomics,
   type Amount, type Money, type OperationEconomics, type Price, type Season, type VatMode,
 } from "@/lib/operation-economics";
 
-const storageKey = "deallsoft:operation-economics:v1";
+const storageKey = "deallsoft:operation-economics:v2";
 const inputClass = "h-8 w-full rounded border border-border bg-background px-2 text-sm";
 const currency = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
 const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const valueText = (value: Amount, unit: string) => value === null ? "—" : `${decimal.format(value)} ${unit}`;
+const automaticHours = (hours: Amount) => hours === null ? "Не задано" : `Авто · ${valueText(hours, "ч")}`;
 
 function initialEconomics() {
   try {
-    return readOperationEconomics(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
+    const saved = localStorage.getItem(storageKey);
+    if (saved !== null) return readOperationEconomics(JSON.parse(saved));
+    return readOperationEconomics(JSON.parse(localStorage.getItem("deallsoft:operation-economics:v1") ?? "null"), true);
   } catch {
     return readOperationEconomics(null);
   }
@@ -67,11 +70,9 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
       setMemoryOnly(false);
     } catch { setMemoryOnly(true); }
   };
-  const total = calculateOperationEconomics(inputs, plan.scheme, plan.equipment, plan.personnel);
+  const total = calculateOperationEconomics(inputs, plan);
   const { season } = inputs;
   const seasonName = season === "winter" ? "Зима" : "Лето";
-  const commonField = (field: "distance" | "roadHours" | "workHours" | "idleHours" | "paidHours", label: string) =>
-    <NumberField label={label} value={inputs[field]} onChange={value => update({ [field]: value })} />;
 
   return (
     <Card className="space-y-4 p-4" aria-labelledby="operation-economics-title">
@@ -86,13 +87,16 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
             <option value="summer">Лето</option><option value="winter">Зима</option>
           </select>
         </label>
-        {commonField("distance", "Плечо в одну сторону, км")}
-        {commonField("roadHours", "Время в пути туда и обратно, ч")}
-        {commonField("workHours", "Работа на объекте, ч на машину")}
-        {commonField("idleHours", "Холостой ход, ч на машину")}
-        {commonField("paidHours", "Оплачиваемое время, ч на человека")}
+        <NumberField label="Плечо в одну сторону, км" value={inputs.distance} onChange={distance => update({ distance })} />
+        <div className="self-end rounded bg-muted/50 px-2 py-1 text-xs tabular-nums">
+          <div className="text-muted-foreground">Путь туда и обратно при {averageTravelSpeedKmh} км/ч</div>
+          <output aria-label="Время в пути туда и обратно">{valueText(total.travelHours, "ч")}</output>
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground">Пробег считается туда и обратно. Часы работы и холостого хода вводятся отдельно. Для неиспользуемого режима укажите 0.</p>
+      <p className="text-xs text-muted-foreground">
+        На объекте {valueText(total.siteHours, "ч")} по графику работ ниже, из них закачка цемента {valueText(total.cementHours, "ч")}.
+        Часы можно уточнить по машине или сотруднику. Очистите ручное значение для возврата к расчётному.
+      </p>
       <PriceFields label="Топливо, ₽/л" price={inputs.fuel} onChange={fuel => update({ fuel })} />
 
       <div className="grid gap-2 sm:grid-cols-3" aria-label="Итого по выезду">
@@ -126,6 +130,9 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
               <summary className="cursor-pointer text-sm">
                 <span className="font-medium">{row.name} · {row.count} шт.</span>
                 <span className="ml-2 text-xs text-muted-foreground">{moneyText(row.total)}</span>
+                <span className="block text-xs text-muted-foreground">
+                  Работа {valueText(row.work, "ч")} · Холостой ход {valueText(row.idle, "ч")} на машину
+                </span>
               </summary>
               <div className="mt-3 space-y-3">
                 <fieldset className="grid gap-2 sm:grid-cols-3">
@@ -139,10 +146,11 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
                 </fieldset>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <NumberField label="Работа, ч на эту машину" value={config.workHours} onChange={workHours => change({ workHours })}
-                    placeholder={valueText(inputs.workHours, "ч")} />
+                    placeholder={automaticHours(row.automatic.work)} />
                   <NumberField label="Холостой ход, ч на эту машину" value={config.idleHours} onChange={idleHours => change({ idleHours })}
-                    placeholder={valueText(inputs.idleHours, "ч")} />
+                    placeholder={automaticHours(row.automatic.idle)} />
                 </div>
+                <p className="text-xs text-muted-foreground">{row.automatic.mode}. Машино-часы включают путь, работу и холостой ход.</p>
                 <PriceFields label="Себестоимость машино-часа без топлива и экипажа, ₽/ч"
                   price={config.hourly} onChange={hourly => change({ hourly })} />
                 <div className="space-y-1 text-xs text-muted-foreground">
@@ -159,7 +167,7 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
 
       <section aria-label="Затраты на персонал" className="space-y-2">
         <h4 className="text-sm font-semibold">Затраты на персонал</h4>
-        <p className="text-xs text-muted-foreground">Ставка за час на одного человека. Введите полную часовую стоимость для работодателя, если учитываете в ней начисления. На оплату труда НДС не начисляется.</p>
+        <p className="text-xs text-muted-foreground">По графику на человека {valueText(total.paidHours, "ч")} с учётом дороги. Введите полную часовую стоимость для работодателя, если учитываете в ней начисления. На оплату труда НДС не начисляется.</p>
         <div className="grid gap-2 sm:grid-cols-2">
           {total.personnel.map(row => {
             const change = (patch: Partial<typeof row.config>) =>
@@ -170,7 +178,7 @@ export default function OperationEconomicsSection({ plan }: { plan: LogisticsRes
                 <div className="grid grid-cols-2 gap-2">
                   <NumberField label="Ставка, ₽/чел.-ч" value={row.config.hourly} onChange={hourly => change({ hourly })} />
                   <NumberField label="Часы на человека" value={row.config.hours} onChange={hours => change({ hours })}
-                    placeholder={valueText(inputs.paidHours, "ч")} />
+                    placeholder={automaticHours(total.paidHours)} />
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">
                   {valueText(row.hours, "чел.-ч")} · {row.cost ? currency.format(row.cost.gross) : "Не рассчитано"}
