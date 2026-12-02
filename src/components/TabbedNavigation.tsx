@@ -42,7 +42,7 @@ const GROUPS: TabGroup[] = [
       { value: "materials", label: "Материалы", section: "Расчёт" },
       { value: "lab", label: "Лаборатория и рецептура", section: "Подготовка" },
       { value: "norms", label: "Нормы и риски", section: "Подготовка" },
-      { value: "logistics", label: "Техника", section: "Подготовка" },
+      { value: "logistics", label: "Техника / Экономика", section: "Подготовка" },
       { value: "contact", label: "Контакт", section: "Качество" },
       { value: "quality", label: "Качество (CQI)", section: "Качество" },
       { value: "skc", label: "Контроль СКЦ", section: "Качество" },

@@ -1,3 +1,4 @@
+import OperationEconomicsSection from "./OperationEconomicsSection";
 import { cementFleetLayout } from "@/lib/cement-fleet-layout";
 import { FLEET_SCHEMES, FLEET_MANUFACTURERS, FLEET_SOURCES, fleetTemplate, type FleetScheme } from "@/lib/cement-fleet-catalog";
 import { useEffect, useMemo } from "react";
@@ -43,7 +44,7 @@ export default function LogisticsSection({ pressure, materials, slurries, settin
   return (
     <div className="space-y-4">
       <Card className="p-4 space-y-3">
-        <h3 className="font-semibold">Техника и логистика</h3>
+        <h3 className="font-semibold">Техника / Экономика</h3>
         <p className="text-xs text-muted-foreground max-w-3xl">
           Выберите схему. Машины подбираются по совместным расходу и давлению, отдельно проверяются смешивание и пневмоподача сухого материала. Все Q-P и гидравлическая мощность относятся к целому агрегату, а не к одному насосу. Параметры шаблона требуют сверки с паспортом конкретного исполнения.
         </p>
@@ -97,6 +98,8 @@ export default function LogisticsSection({ pressure, materials, slurries, settin
           </table>
         </Card>
       </div>
+
+      <OperationEconomicsSection plan={r} />
 
       <Card className="p-4 space-y-2"><h3 className="font-semibold">Схема расстановки оборудования</h3><p className="text-xs">Вид сверху. Каждая машина показана отдельно. В классике вода поступает в ЦА затворения, сухой цемент из СМН - в воронку; готовый раствор из осреднительной ёмкости откачивают отдельные ЦА. СКЦ подключена к конечной нагнетательной линии.</p><div className="overflow-x-auto"><div className="min-w-[760px]" dangerouslySetInnerHTML={{__html:cementFleetLayout(r,s)}}/></div></Card>
       <Card className="p-4 space-y-2">
