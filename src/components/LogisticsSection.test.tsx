@@ -12,7 +12,15 @@ vi.mock('@/hooks/use-measured-width',()=>({useMeasuredWidth:()=>[{current:null},
 afterEach(cleanup);
 const ex=getCementingExample();
 const pressure={points:[{time:1,pumpRateLps:10,surfacePressure:10,stage:'Цемент'}]} as PressureProfileResult;
-const materials={cementItems:[{name:'Цемент',amount:40,unit:'т'}],waterTotal:20} as MaterialSummary;
+const materials: MaterialSummary = {
+  cementItems: [{ name: 'Цемент', amount: 40, unit: 'т' }],
+  bufferItems: [],
+  equipmentItems: [],
+  waterForBuffers: 0,
+  waterForCement: 20,
+  waterReserve: 0,
+  waterTotal: 20,
+};
 it('switches classic, twin, single and mixer-CA layouts with persisted callbacks',()=>{
  const save=vi.fn();
  function Harness(){const [s,setS]=useState<LogisticsSettings>(DEFAULT_LOGISTICS);return <LogisticsSection pressure={pressure} materials={materials} slurries={ex.slurries} settings={s} onSettingsChange={v=>{save(v);setS(v);}}/>;}
