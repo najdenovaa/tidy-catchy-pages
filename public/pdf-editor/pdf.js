@@ -1,9 +1,10 @@
 import { officeAliases, officeFace } from './office-fonts.js';
 import { init } from './vendor/index.browser.js';
-import { coreFonts, fonts as fontFamilies } from './layout.js';
+import { coreFonts, fonts as fontFamilies, matchingFont } from './layout.js';
 import { edgeStyle, rgb, sameBorder, tableStyle } from './table-style.js';
 import { readFontMetrics } from './font-metrics.js';
 import { calloutLayout, paintCallout } from './comment-layout.js';
+import { selectTextFragments, unionTextBounds } from './text-selection.js';
 
 const calloutNote = 13;
 
@@ -234,7 +235,7 @@ export class PdfEngine {
     const [verticalX, verticalY] = this.screenPoint(page, matrix[4] + matrix[2] * size, matrix[5] + matrix[3] * size);
     return {
       verticalSize: Math.hypot((verticalX - x) * width, (verticalY - baseline) * height),
-      text, size, bold: Boolean(bold), italic: Boolean(font && (/italic|oblique/i.test(fontName) || this.memory(4, ptr =>
+      text, size, renderMode: a.FPDFTextObj_GetTextRenderMode(object), bold: Boolean(bold), italic: Boolean(font && (/italic|oblique/i.test(fontName) || this.memory(4, ptr =>
         a.FPDFFont_GetItalicAngle(font, ptr) && a.pdfium.getValue(ptr, 'i32') !== 0))), fontName, color: this.getColor(object), baseline, origin: x,
       visualSize: Math.hypot((right - x) * width, (down - baseline) * height),
       horizontal: (right - x) * width > .5 && Math.abs(down - baseline) * height < .5,
@@ -821,23 +822,23 @@ export class PdfEngine {
     const { wordEdit } = plan;
     this.flow(index, { ...plan, delta: 0 }, (page, size, insertAt) => {
       let position = insertAt;
-      if (wordEdit.renderMode === 3) {
-        const box = this.displayRect(page, wordEdit.raw);
+      for (const raw of wordEdit.renderMode === 3 ? wordEdit.covers ?? [wordEdit.raw] : []) {
+        const box = this.displayRect(page, raw);
         const mask = this.tableFill(page, size, box.x * size.width, box.y * size.height,
           box.w * size.width, box.h * size.height, wordEdit.background);
         this.insert(page, mask, position++);
       }
-      const draw = (line, sourceWord = null) => {
+      const draw = (line, sourceWord = null, keepWidth = !!sourceWord) => {
         if (!line.text.trim()) return;
         const matrix = this.lineMatrix(page, size, line.x, line.baseline);
         const metrics = this.fontMetrics(line.font, line.bold, line.italic);
         const advance = [...line.text.trim()].reduce((sum, char) => sum + metrics.advance(char), 0) * line.size;
-        if (advance > line.width) {
+        if (keepWidth && advance > line.width) {
           matrix[0] *= line.width / advance;
           matrix[1] *= line.width / advance;
         }
         let first = true;
-        const id = sourceWord ? crypto.randomUUID() : plan.id;
+        const id = crypto.randomUUID();
         const objects = this.textParts(line, matrix);
         const invisible = sourceWord && wordEdit.renderMode === 3;
         for (const object of objects) {
@@ -858,7 +859,22 @@ export class PdfEngine {
         }
       };
       for (const word of wordEdit.before) draw({ ...wordEdit.original, ...word }, word);
-      draw(plan);
+      const liesOnOriginalLines = (plan.lines ?? []).join('\n') === plan.text;
+      if (wordEdit.rows && plan.text === wordEdit.text && liesOnOriginalLines && wordEdit.rows.some(row => row.words.length > 1)) {
+        const dx = plan.x - wordEdit.x;
+        const dy = plan.baseline - wordEdit.baseline;
+        for (const row of wordEdit.rows) {
+          for (const word of row.words) draw({ ...plan, ...word, x: word.x + dx, baseline: word.baseline + dy }, null, true);
+        }
+      } else {
+        const lines = plan.lines ?? plan.text.split('\n');
+        for (const [index, text] of lines.entries()) {
+          const row = liesOnOriginalLines ? wordEdit.rows?.[index] : null;
+          draw({ ...plan, text, x: plan.x + (row ? row.x - wordEdit.x : 0),
+            baseline: plan.baseline + (row ? row.baseline - wordEdit.baseline : index * plan.lineHeight),
+            width: plan.width });
+        }
+      }
       for (const word of wordEdit.after) draw({ ...wordEdit.original, ...word }, word);
       return 0;
     });
@@ -1134,79 +1150,83 @@ export class PdfEngine {
     });
   }
 
-  editableWord(index, x, y, source, area = null) {
+  editableWord(index, x, y, source, area = null, objects = null) {
     return this.page(index, page => {
       const a = this.api;
-      const object = a.FPDFPage_GetObject(page, source.index);
+      const { width, height } = this.dimensions(page);
+      const size = source.verticalSize || source.size || 12;
+      const renderMode = source.renderMode ?? a.FPDFTextObj_GetTextRenderMode(a.FPDFPage_GetObject(page, source.index));
+      const candidates = (objects ?? this.objects(page)).filter(item => item.kind === kinds.text && item.horizontal
+        && !item.tableId && !item.watermark && item.renderMode === renderMode
+        && (area ? item.y < area.y + area.h && item.y + item.h > area.y
+          : Math.abs(item.baseline - source.baseline) * height <= Math.max(1.5, size * .18)
+            && Math.abs((item.verticalSize || item.size) - size) <= size * .22));
+      const pointers = new Map(candidates.map(item => [a.FPDFPage_GetObject(page, item.index), item]));
       const textPage = a.FPDFText_LoadPage(page);
       if (!textPage) return null;
       try {
         const [left, top] = this.documentPoint(page, x, y);
-        const hit = a.FPDFText_GetCharIndexAtPos(textPage, left, top, 2, 2);
-        if (!object || !area && (hit < 0 || a.FPDFText_GetTextObject(textPage, hit) !== object)) return null;
+        const hit = area ? -1 : a.FPDFText_GetCharIndexAtPos(textPage, left, top, 2, 2);
+        if (!area && (hit < 0 || !pointers.has(a.FPDFText_GetTextObject(textPage, hit)))) return null;
+        const fragments = [];
         const count = a.FPDFText_CountChars(textPage);
-        const words = [];
-        let current;
-        this.memory(48, ptr => {
+        this.memory(64, ptr => {
+          let current;
           for (let i = 0; i < count; i++) {
-            if (a.FPDFText_GetTextObject(textPage, i) !== object || a.FPDFText_IsGenerated(textPage, i)) {
-              if (current && a.FPDFText_IsGenerated(textPage, i)) current = null;
+            const item = pointers.get(a.FPDFText_GetTextObject(textPage, i));
+            const unicode = a.FPDFText_GetUnicode(textPage, i);
+            if (!item || a.FPDFText_IsGenerated(textPage, i) || !unicode || unicode > 0x10ffff) {
+              current = null;
               continue;
             }
-            const unicode = a.FPDFText_GetUnicode(textPage, i);
-            const char = unicode > 0 && unicode <= 0x10ffff ? String.fromCodePoint(unicode) : '';
-            if (!char || /\s/u.test(char)) { current = null; continue; }
+            const char = String.fromCodePoint(unicode);
+            if (/\s/u.test(char)) { current = null; continue; }
             if (!a.FPDFText_GetCharBox(textPage, i, ptr, ptr + 8, ptr + 16, ptr + 24)) continue;
             const [x0, x1, y0, y1] = [0, 8, 16, 24].map(offset => a.pdfium.getValue(ptr + offset, 'double'));
+            const raw = [x0, y0, x1, y1];
+            const looseRight = a.FPDFText_GetLooseCharBox(textPage, i, ptr + 48)
+              ? Math.max(this.screenPoint(page, a.pdfium.getValue(ptr + 48, 'float'), a.pdfium.getValue(ptr + 52, 'float'))[0],
+                this.screenPoint(page, a.pdfium.getValue(ptr + 56, 'float'), a.pdfium.getValue(ptr + 60, 'float'))[0]) : null;
+            if (current?.item === item) {
+              current.text += char;
+              current.raw = unionTextBounds(current.raw, raw);
+              current.hit ||= i === hit;
+              current.looseRight = looseRight ?? current.looseRight;
+              continue;
+            }
             const origin = a.FPDFText_GetCharOrigin(textPage, i, ptr + 32, ptr + 40)
               ? this.screenPoint(page, a.pdfium.getValue(ptr + 32, 'double'), a.pdfium.getValue(ptr + 40, 'double'))
-              : [source.origin, source.baseline];
-            if (!current) {
-              current = { text: '', raw: [x0, y0, x1, y1], origin, selected: false };
-              words.push(current);
-            }
-            current.text += char;
-            current.selected ||= i === hit;
-            const raw = current.raw;
-            raw[0] = Math.min(raw[0], x0); raw[1] = Math.min(raw[1], y0);
-            raw[2] = Math.max(raw[2], x1); raw[3] = Math.max(raw[3], y1);
+              : [item.origin, item.baseline];
+            current = { item, text: char, raw, origin, looseRight, hit: i === hit };
+            fragments.push(current);
           }
         });
-        const first = words.findIndex(word => {
-          if (!area) return word.selected;
-          const box = this.displayRect(page, word.raw);
-          return box.x + box.w / 2 >= area.x && box.x + box.w / 2 <= area.x + area.w
-            && box.y + box.h / 2 >= area.y && box.y + box.h / 2 <= area.y + area.h;
-        });
-        if (first < 0) return null;
-        let end = first + 1;
-        if (area) {
-          while (end < words.length) {
-            const box = this.displayRect(page, words[end].raw);
-            if (box.x + box.w / 2 > area.x + area.w || box.x + box.w / 2 < area.x) break;
-            if (box.y + box.h / 2 > area.y + area.h || box.y + box.h / 2 < area.y) break;
-            end++;
-          }
-        }
-        const selected = { ...words[first], raw: [...words[first].raw] };
-        for (const word of words.slice(first + 1, end)) {
-          selected.text += ' ' + word.text;
-          selected.raw[0] = Math.min(selected.raw[0], word.raw[0]);
-          selected.raw[1] = Math.min(selected.raw[1], word.raw[1]);
-          selected.raw[2] = Math.max(selected.raw[2], word.raw[2]);
-          selected.raw[3] = Math.max(selected.raw[3], word.raw[3]);
-        }
-        const { width, height } = this.dimensions(page);
-        const layout = word => {
-          const box = this.displayRect(page, word.raw);
-          return { text: word.text, raw: word.raw,
-            x: Math.min(word.origin[0], box.x) * width, y: box.y * height,
-            width: Math.max(2, (box.x + box.w - Math.min(word.origin[0], box.x)) * width),
-            baseline: word.origin[1] * height };
+        const layout = fragment => {
+          const box = this.displayRect(page, fragment.raw);
+          const left = Math.min(fragment.origin[0], box.x);
+          return { ...fragment, x: left * width, y: box.y * height, right: (box.x + box.w) * width,
+            advanceRight: (fragment.looseRight ?? box.x + box.w) * width, centerX: (box.x + box.w / 2) * width, centerY: (box.y + box.h / 2) * height,
+            baseline: fragment.origin[1] * height, size: fragment.item.verticalSize || fragment.item.size || size };
         };
-        return { ...layout(selected), before: words.slice(0, first).map(layout),
-          after: words.slice(end).map(layout),
-          renderMode: a.FPDFTextObj_GetTextRenderMode(object) };
+        const selectionArea = area && { x: area.x * width, y: area.y * height, w: area.w * width, h: area.h * height };
+        const selection = selectTextFragments(fragments.map(layout), selectionArea);
+        if (!selection) return null;
+        const { rows, raw, selected, residual } = selection;
+        const first = rows[0];
+        const indices = [...new Set(selected.map(fragment => fragment.item.index))];
+        const remainder = residual.map(({ item, x, y, baseline, size, raw, text, right }) => ({
+          x, y, baseline, size, raw, text, width: Math.max(2, right - x),
+          font: item.blockSpec?.font ?? matchingFont(item.fontName), color: item.color, bold: item.bold, italic: item.italic,
+          underline: !!item.blockSpec?.underline, strike: !!item.blockSpec?.strike,
+        }));
+        return { text: rows.map(row => row.text).join('\n'), raw, rows,
+          x: Math.min(...rows.map(row => row.x)), y: Math.min(...selected.map(fragment => fragment.y)),
+          width: Math.max(...rows.map(row => row.x + row.width)) - Math.min(...rows.map(row => row.x)),
+          baseline: first.baseline, indices, renderMode,
+          covers: rows.flatMap(row => row.covers),
+          before: remainder.filter(fragment => fragment.baseline < first.baseline - size * .15 || fragment.x < first.x),
+          after: remainder.filter(fragment => fragment.baseline >= first.baseline - size * .15 && fragment.x >= first.x),
+        };
       } finally {
         a.FPDFText_ClosePage(textPage);
       }

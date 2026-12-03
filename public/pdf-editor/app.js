@@ -100,10 +100,16 @@ const editor = new InlineEditor({
   scanRect: cover => state.engine.page(state.index, page => state.engine.displayRect(page, cover.raw)),
   layer: $('editor-layer'), toolbar: $('formatbar'), stylebar: $('table-formatbar'), getPage: () => state.page,
   render: () => renderSafely(), message: notice, loadFont: family => prepareBrowserFont(state.engine, family),
-  makeRotationGrip: rotationGrip,
+  makeRotationGrip: rotationGrip, copyText: () => copySelection(),
   objectAction: angle => {
     const draft = editor.draft;
     if (angle === null) {
+      if (draft.wordEdit) {
+        draft.text = '';
+        draft.dirty = true;
+        if (editor.finish()) notice('Текст удалён');
+        return;
+      }
       editor.cancel();
       if (draft.indices.length) mutate(engine => engine.removeObjects(state.index, draft.indices), { message: 'Объект удалён' });
       return;
@@ -617,7 +623,7 @@ function editText(object, point) {
 
 function editWord(object, point, area = null) {
   if (!object?.horizontal || object.watermark || object.tableId) return false;
-  const word = state.engine.editableWord(state.index, point.x, point.y, object, area);
+  const word = state.engine.editableWord(state.index, point.x, point.y, object, area, state.page.objects);
   if (!word) return false;
   const page = state.page;
   const box = state.engine.page(state.index, handle => state.engine.displayRect(handle, word.raw));
@@ -635,7 +641,7 @@ function editWord(object, point, area = null) {
   selectObject(null);
   editor.openText({
     ...word, ...original, color: '#' + original.color.slice(0, 3).map(channel => channel.toString(16).padStart(2, '0')).join(''),
-    alpha: original.color[3], lineHeight: original.size * 1.25, rows: 1, indices: [object.index],
+    alpha: original.color[3], lineHeight: original.size * 1.25, rows: word.rows.length, indices: word.indices,
     shift: false, wordEdit: { ...word, original, background: shade },
   });
   return true;
@@ -1077,8 +1083,8 @@ function copySelection(event) {
 }
 
 function textFormat(draft) {
-  const { font, size, bold, italic, underline, strike, color } = draft;
-  return { font, size, originalSize: size, bold, italic, underline, strike, color };
+  const { font, size, bold, italic, underline, strike, color, width, lineHeight } = draft;
+  return { font, size, originalSize: size, bold, italic, underline, strike, color, width, lineHeight };
 }
 
 function copyWholePage() {
@@ -1099,10 +1105,10 @@ function copyPageText() {
   $('clipboard-dialog').close();
 }
 
-function beginPaste(payload) {
+function beginPaste(payload, placeOnPage = false) {
   if (!payload || state.busy) return;
   const field = selectedField();
-  if (field && payload.type === 'text') {
+  if (field && payload.type === 'text' && !placeOnPage) {
     field.focus({ preventScroll: true });
     field.setRangeText(payload.text.slice(0, Math.max(0, field.maxLength - field.value.length + field.selectionEnd - field.selectionStart)), field.selectionStart, field.selectionEnd, 'end');
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1213,15 +1219,13 @@ function openPageMenu(point, left, top, area = null) {
       ['Копировать текст области', () => copyAreaText(area)],
       ['Комментарий к области', () => addComment({ ...area, label: 'Выделенная область' })],
       ['Снять выделение', () => setMode(state.mode)]);
-    const fragments = state.page.objects.filter(object => object.kind === kinds.text && object.horizontal
+    const source = state.page.objects.find(object => object.kind === kinds.text && object.horizontal
       && !object.tableId && !object.watermark && object.text?.trim()
       && object.x < area.x + area.w && object.x + object.w > area.x
-      && object.y < area.y + area.h && object.y + object.h > area.y)
-      .sort((a, b) => a.y - b.y || a.x - b.x);
-    actions.unshift(...fragments.map(object => [fragments.length === 1 ? 'Редактировать текст области'
-      : 'Править: ' + object.text.trim().slice(0, 55), () => {
-      if (!editWord(object, area, area)) notice('Обведите текст так, чтобы слова попали в выделение.', true);
-    }]));
+      && object.y < area.y + area.h && object.y + object.h > area.y);
+    if (source) actions.unshift(['Редактировать текст области', () => {
+      if (!editWord(source, area, area)) notice('Обведите текст так, чтобы слова попали в выделение.', true);
+    }]);
   } else {
     const object = objectAt(point);
     const table = tableAt(point);
@@ -1473,10 +1477,10 @@ overlay.addEventListener('pointermove', event => {
     w: table.w / state.page.pageWidth, h: table.h / state.page.pageHeight };
   else if (object?.kind === kinds.text) {
     const previous = state.hover;
-    if (previous?.word && previous.index === object.index && point.x >= previous.x && point.x <= previous.x + previous.w
+    if (previous?.word && previous.indices.includes(object.index) && point.x >= previous.x && point.x <= previous.x + previous.w
       && point.y >= previous.y && point.y <= previous.y + previous.h) return;
-    const word = state.engine.wordAt(state.index, point.x, point.y, object.index, true);
-    if (word) object = { ...object, ...state.engine.page(state.index, page => state.engine.displayRect(page, word.raw)), word: true };
+    const word = state.engine.editableWord(state.index, point.x, point.y, object, null, state.page.objects);
+    if (word) object = { ...object, ...state.engine.page(state.index, page => state.engine.displayRect(page, word.raw)), word: true, indices: word.indices };
   }
   overlay.style.cursor = object?.kind === kinds.text ? 'text' : object ? 'pointer' : 'default';
   if (object !== state.hover) {
@@ -1498,7 +1502,7 @@ overlay.addEventListener('pointerdown', event => {
     overlay.setPointerCapture(event.pointerId);
     return;
   }
-  if (editor.draft) return;
+  if (editor.draft && (!editor.draft.wordEdit || !editor.finish())) return;
   if (state.mode === 'comment') {
     state.commentDrag = { id: event.pointerId, start: areaPoint(event), clientX: event.clientX, clientY: event.clientY };
     overlay.setPointerCapture(event.pointerId);
@@ -1509,7 +1513,7 @@ overlay.addEventListener('pointerdown', event => {
     && (!hit || hit.kind !== kinds.image && !hit.clipboardImage && !hit.tableId && hit.index !== state.selected) && !tableAt(point);
   if (state.mode === 'area' || state.mode === 'select' && (event.shiftKey || areaMouse)) {
     const start = areaPoint(event);
-    state.areaDrag = { ...start, end: start, id: event.pointerId };
+    state.areaDrag = { ...start, end: start, id: event.pointerId, text: state.mode === 'select' && !event.shiftKey && hit?.kind === kinds.text ? hit : null };
     overlay.setPointerCapture(event.pointerId);
     return;
   }
@@ -1549,12 +1553,14 @@ overlay.addEventListener('pointerup', event => {
     return;
   }
   if (state.areaDrag?.id === event.pointerId) {
+    const { text } = state.areaDrag;
     const bounds = areaBounds(state.areaDrag, areaPoint(event));
     state.areaDrag = null;
     clearArea();
     if (bounds.w * overlay.clientWidth >= 4 && bounds.h * overlay.clientHeight >= 4) {
-      state.area = bounds;
       state.suppressClickUntil = performance.now() + 180;
+      if (text && editWord(text, bounds, bounds)) return;
+      state.area = bounds;
       status('Область выделена');
     } else if (state.mode === 'select') {
       status('Готово к редактированию');
@@ -1696,7 +1702,7 @@ $('copy-page').addEventListener('click', copyWholePage);
 $('copy-page-text').addEventListener('click', copyPageText);
 $('paste-selection').addEventListener('click', () => {
   $('clipboard-dialog').close();
-  beginPaste(state.clipboard);
+  beginPaste(state.clipboard, true);
 });
 $('paste-system').addEventListener('click', async () => {
   try {
@@ -1725,19 +1731,28 @@ $('paste-system').addEventListener('click', async () => {
 const clipboardField = target => target.closest?.('input, textarea, select, dialog, [contenteditable]');
 let areaPasteFallback;
 document.addEventListener('copy', event => {
-  if (!clipboardField(event.target)) copySelection(event);
+  if (!clipboardField(event.target) || event.target.matches?.('.inline-text')) copySelection(event);
 });
 document.addEventListener('paste', event => {
   clearTimeout(areaPasteFallback);
-  if (clipboardField(event.target) || state.busy || !state.engine?.count) return;
+  if (state.busy || !state.engine?.count) return;
+  const clip = state.clipboard;
+  const text = event.clipboardData?.getData('text/plain');
+  if (clipboardField(event.target)) {
+    const field = event.target;
+    if (editor.draft?.wordEdit && field === selectedField() && clip?.type === 'text' && text === clip.text
+      && field.selectionStart === 0 && field.selectionEnd === field.value.length) {
+      event.preventDefault();
+      beginPaste(clip, true);
+    }
+    return;
+  }
   const image = Array.from(event.clipboardData?.files ?? []).find(file => /^image\/(png|jpeg)$/i.test(file.type));
   if (image) {
     event.preventDefault();
     pasteBitmap(image);
     return;
   }
-  const text = event.clipboardData?.getData('text/plain');
-  const clip = state.clipboard;
   const localArea = clip?.type === 'area' && (clip.localOnly || event.clipboardData?.getData(areaClipboardType) === clip.id);
   const copy = !localArea && text && text !== clip?.text ? externalText(text) : clip;
   if (!copy) return;
@@ -2179,7 +2194,8 @@ document.addEventListener('keydown', event => {
       selectObject(null);
     }
   } else if (!editing && key === 'delete') {
-    removeSelected();
+    if (editor.draft?.wordEdit) editor.objectAction(null);
+    else removeSelected();
   }
 });
 let onResize;
