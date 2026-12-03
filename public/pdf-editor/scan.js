@@ -27,7 +27,7 @@ export async function prepareOCR(progress) {
   return session;
 }
 
-function background(view, box) {
+export function background(view, box) {
   const values = [[], [], []];
   const sample = (x, y) => {
     x = Math.round(x); y = Math.round(y);
@@ -48,17 +48,32 @@ function background(view, box) {
   });
 }
 
-function lineGroups(line) {
+function lineGroups(line, view, angle) {
   const words = (line.words ?? []).filter(word => word.text?.trim());
   const gaps = words.slice(1).map((word, i) => (word.bbox?.x0 ?? 0) - (words[i].bbox?.x1 ?? 0))
     .filter(gap => gap > 0).sort((a, b) => a - b);
-  const typicalGap = gaps[Math.floor(gaps.length / 2)] ?? 0;
-  const maxGap = Math.max(12, (line.bbox.y1 - line.bbox.y0) * 1.15, typicalGap * 3);
+  const typicalGap = gaps[Math.floor((gaps.length - 1) / 3)] ?? 0;
+  const height = line.bbox.y1 - line.bbox.y0;
+  const maxGap = Math.max(8, height * .8, Math.min(height * 1.3, typicalGap * 2.6));
+  const hasDivider = (left, right) => {
+    if (angle || right - left < 2) return false;
+    const y0 = Math.max(0, Math.round(line.bbox.y0 - height * .55));
+    const y1 = Math.min(view.height - 1, Math.round(line.bbox.y1 + height * .55));
+    for (let x = Math.max(0, Math.ceil(left)); x < Math.min(view.width, right); x++) {
+      let dark = 0;
+      for (let y = y0; y <= y1; y++) {
+        const offset = (y * view.width + x) * 4;
+        if (view.pixels[offset] + view.pixels[offset + 1] + view.pixels[offset + 2] < 440) dark++;
+      }
+      if (dark > (y1 - y0 + 1) * .8) return true;
+    }
+    return false;
+  };
   const groups = [];
   for (const word of words) {
     const group = groups.at(-1);
     const previous = group?.at(-1)?.bbox;
-    if (!group || (word.bbox && previous && word.bbox.x0 - previous.x1 > maxGap)) {
+    if (!group || (word.bbox && previous && (word.bbox.x0 - previous.x1 > maxGap || hasDivider(previous.x1, word.bbox.x0)))) {
       groups.push([word]);
     } else group.push(word);
   }
@@ -70,12 +85,13 @@ export function scanLines(data, view, confidence = 62, angle = 0) {
   let doubtful = 0;
   for (const block of data.blocks ?? []) for (const paragraph of block.paragraphs ?? []) for (const line of paragraph.lines ?? []) {
     if (!line.bbox) continue;
-    const groups = lineGroups(line);
+    const groups = lineGroups(line, view, angle);
     for (const group of groups) {
       const first = group[0].bbox;
       const last = group.at(-1).bbox;
       const groupedBox = groups.length > 1 && first && last
-        ? { ...line.bbox, x0: first.x0, x1: last.x1 }
+        ? { x0: first.x0, x1: last.x1, y0: Math.min(...group.map(word => word.bbox?.y0 ?? line.bbox.y0)),
+          y1: Math.max(...group.map(word => word.bbox?.y1 ?? line.bbox.y1)) }
         : line.bbox;
       const box = mapPhotoBox(groupedBox, view.width, view.height, angle);
       if (box.x1 - box.x0 < 5 || box.y1 - box.y0 < 5) continue;

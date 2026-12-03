@@ -3,10 +3,10 @@ import { officeAliases, fontLabel, installOfficeFonts, restoreOfficeFonts } from
 import { createSessionStore, validSession } from './local-session.js';
 import { PdfEngine, kinds } from './pdf.js';
 import { icon } from './icons.js';
-import { coreFonts, detectTables, tableFromRegion } from './layout.js';
+import { coreFonts, detectTables, matchingFont, tableFromRegion } from './layout.js';
 import { InlineEditor } from './inline.js';
 import { Comments } from './comments.js';
-import { prepareOCR, recognizePage } from './scan.js';
+import { background, prepareOCR, recognizePage } from './scan.js';
 import { bindPinch, containImage, resizeImage } from './gestures.js';
 import { fileMimes, inputFormat, officeToPdf, pdfToOffice } from './convert.js';
 import { readArtwork } from './stamps.js';
@@ -113,7 +113,11 @@ const editor = new InlineEditor({
   },
   commit: plan => {
     const oldHeight = state.page.pageHeight;
-    const ok = mutate(engine => plan.mode === 'text' ? engine.writeBlock(state.index, plan) : engine.writeTable(state.index, plan), { inline: true });
+    const ok = mutate(engine => {
+      if (plan.wordEdit) engine.writeWord(state.index, plan);
+      else if (plan.mode === 'text') engine.writeBlock(state.index, plan);
+      else engine.writeTable(state.index, plan);
+    }, { inline: true });
     if (ok) notice(state.page.pageHeight > oldHeight + 1
       ? 'Изменения применены. Страница удлинена, чтобы вместить содержимое.'
       : 'Изменения применены');
@@ -291,7 +295,8 @@ function renderObjects() {
   const hidden = tableMembers();
   const objects = (state.page?.objects ?? []).filter(object => !hidden.has(object.index) && !(object.blockId && object.kind === kinds.path)
     && (!object.tableId || object.tableSpec))
-    .concat(state.tables.map((table, tableIndex) => ({ ...table, y: table.y / state.page.pageHeight, x: table.x / state.page.pageWidth, tableIndex })));
+    .concat(state.tables.flatMap((table, tableIndex) => table.id
+      ? [{ ...table, y: table.y / state.page.pageHeight, x: table.x / state.page.pageWidth, tableIndex }] : []));
   $('object-count').textContent = objects.length || '';
   const filtered = objects.filter(object => state.filter === 'all'
     || (state.filter === 'graphics' ? object.kind !== kinds.text || object.watermark : !object.watermark && object.kind === Number(state.filter)));
@@ -328,7 +333,7 @@ function renderInspector() {
   if (!object) {
     inspector.innerHTML = `<div class="inspector-empty">
       <span class="empty-icon">${icon('cursor')}</span><strong>Выберите объект</strong>
-      <p>Нажмите на текст или таблицу, чтобы править на странице. Свойства графики откроются здесь.</p></div>`;
+      <p>Нажмите на слово для правки. Протяните рамку мышью, чтобы выделить область.</p></div>`;
     return;
   }
   const { pageWidth: w, pageHeight: h } = state.page;
@@ -588,12 +593,12 @@ function atPosition(event) {
 }
 
 function tableMembers() {
-  return new Set(state.tables.flatMap(table => table.indices));
+  return new Set(state.tables.filter(table => table.id).flatMap(table => table.indices));
 }
 
-function tableAt({ x, y }) {
+function tableAt({ x, y }, includeInferred = false) {
   const left = x * state.page.pageWidth, top = y * state.page.pageHeight;
-  return state.tables.find(table => left >= table.x - 2 && left <= table.x + table.w + 2
+  return state.tables.find(table => (table.id || includeInferred) && left >= table.x - 2 && left <= table.x + table.w + 2
     && top >= table.y - 2 && top <= table.y + table.h + 2);
 }
 
@@ -602,10 +607,38 @@ function editText(object, point) {
     if (object) selectObject(object.index, { showPanel: true });
     return;
   }
+  const center = { x: object.x + object.w / 2, y: object.y + object.h / 2 };
+  if (tableAt(center, true) && editWord(object, center, object)) return;
   setMode('select');
   setPanel(null);
   selectObject(null);
   editor.selectText(object, tableMembers(), point && { x: point.x * state.page.pageWidth, y: point.y * state.page.pageHeight });
+}
+
+function editWord(object, point, area = null) {
+  if (!object?.horizontal || object.watermark || object.tableId) return false;
+  const word = state.engine.editableWord(state.index, point.x, point.y, object, area);
+  if (!word) return false;
+  const page = state.page;
+  const box = state.engine.page(state.index, handle => state.engine.displayRect(handle, word.raw));
+  const shade = object.blockSpec?.scanCover?.color ?? '#' + background(page, {
+    x0: box.x * page.width, y0: box.y * page.height,
+    x1: (box.x + box.w) * page.width, y1: (box.y + box.h) * page.height,
+  }).map(channel => channel.toString(16).padStart(2, '0')).join('');
+  const original = {
+    font: object.blockSpec?.font ?? matchingFont(object.fontName), size: object.verticalSize || object.size || 12,
+    color: object.color, bold: object.bold, italic: object.italic,
+    underline: !!object.blockSpec?.underline, strike: !!object.blockSpec?.strike,
+  };
+  setMode('select');
+  setPanel(null);
+  selectObject(null);
+  editor.openText({
+    ...word, ...original, color: '#' + original.color.slice(0, 3).map(channel => channel.toString(16).padStart(2, '0')).join(''),
+    alpha: original.color[3], lineHeight: original.size * 1.25, rows: 1, indices: [object.index],
+    shift: false, wordEdit: { ...word, original, background: shade },
+  });
+  return true;
 }
 
 function editTable(table, point) {
@@ -932,7 +965,7 @@ async function startRecognition(prepareOnly) {
     state.busy = false;
     if (mutate(engine => pages.forEach(({ index, lines }) => engine.addScanLayer(index, lines)))) {
       dialog.close();
-      notice(doubtful ? `Текст распознан. Сомнительных символов (*): ${doubtful}.` : 'Текст распознан. Нажмите на строку для правки.');
+      notice(doubtful ? `Текст распознан. Сомнительных символов (*): ${doubtful}.` : 'Текст распознан. Нажмите на слово или число для правки.');
     } else label.textContent = 'Не удалось сохранить распознанный текст.';
   } catch (error) {
     console.error(error);
@@ -1180,11 +1213,20 @@ function openPageMenu(point, left, top, area = null) {
       ['Копировать текст области', () => copyAreaText(area)],
       ['Комментарий к области', () => addComment({ ...area, label: 'Выделенная область' })],
       ['Снять выделение', () => setMode(state.mode)]);
+    const fragments = state.page.objects.filter(object => object.kind === kinds.text && object.horizontal
+      && !object.tableId && !object.watermark && object.text?.trim()
+      && object.x < area.x + area.w && object.x + object.w > area.x
+      && object.y < area.y + area.h && object.y + object.h > area.y)
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+    actions.unshift(...fragments.map(object => [fragments.length === 1 ? 'Редактировать текст области'
+      : 'Править: ' + object.text.trim().slice(0, 55), () => {
+      if (!editWord(object, area, area)) notice('Обведите текст так, чтобы слова попали в выделение.', true);
+    }]));
   } else {
     const object = objectAt(point);
     const table = tableAt(point);
     if (table) actions.push(['Редактировать таблицу', () => editTable(table, point)]);
-    else if (object?.kind === kinds.text) actions.push(['Редактировать текст', () => editText(object, point)]);
+    else if (object?.kind === kinds.text) actions.push(['Редактировать слово', () => editWord(object, point)]);
     if (object) {
       actions.push(['Копировать объект', () => {
         rememberClipboard({ type: 'object', label: imageLike(object) ? 'изображение' : 'объект',
@@ -1426,10 +1468,16 @@ overlay.addEventListener('pointermove', event => {
   }
   if (event.target.closest('.image-selected, .rotation-grip')) return;
   const table = tableAt(point);
-  const object = table
-    ? { index: -1, x: table.x / state.page.pageWidth, y: table.y / state.page.pageHeight,
-      w: table.w / state.page.pageWidth, h: table.h / state.page.pageHeight }
-    : objectAt(point);
+  let object = objectAt(point);
+  if (table) object = { index: -1, x: table.x / state.page.pageWidth, y: table.y / state.page.pageHeight,
+    w: table.w / state.page.pageWidth, h: table.h / state.page.pageHeight };
+  else if (object?.kind === kinds.text) {
+    const previous = state.hover;
+    if (previous?.word && previous.index === object.index && point.x >= previous.x && point.x <= previous.x + previous.w
+      && point.y >= previous.y && point.y <= previous.y + previous.h) return;
+    const word = state.engine.wordAt(state.index, point.x, point.y, object.index, true);
+    if (word) object = { ...object, ...state.engine.page(state.index, page => state.engine.displayRect(page, word.raw)), word: true };
+  }
   overlay.style.cursor = object?.kind === kinds.text ? 'text' : object ? 'pointer' : 'default';
   if (object !== state.hover) {
     state.hover = object;
@@ -1456,9 +1504,10 @@ overlay.addEventListener('pointerdown', event => {
     overlay.setPointerCapture(event.pointerId);
     return;
   }
-  const blankMouse = event.pointerType === 'mouse' && !event.target.closest('.image-selected')
-    && !objectAt(point) && !tableAt(point);
-  if (state.mode === 'area' || state.mode === 'select' && (event.shiftKey || blankMouse)) {
+  const hit = objectAt(point);
+  const areaMouse = event.pointerType === 'mouse' && !event.target.closest('.image-selected, .selection-grip, .resize-grip')
+    && (!hit || hit.kind !== kinds.image && !hit.clipboardImage && !hit.tableId && hit.index !== state.selected) && !tableAt(point);
+  if (state.mode === 'area' || state.mode === 'select' && (event.shiftKey || areaMouse)) {
     const start = areaPoint(event);
     state.areaDrag = { ...start, end: start, id: event.pointerId };
     overlay.setPointerCapture(event.pointerId);
@@ -1559,8 +1608,8 @@ overlay.addEventListener('click', event => {
     return;
   }
   if (editor.draft) {
-    editor.finish();
-    return;
+    const continueOnPage = !!editor.draft.wordEdit;
+    if (!editor.finish() || !continueOnPage) return;
   }
   const point = atPosition(event);
   const { x, y } = point;
@@ -1598,15 +1647,14 @@ overlay.addEventListener('click', event => {
     else notice('Выберите слово или объект на странице.');
     return;
   }
-  const table = mode === 'select' || mode === 'table' ? tableAt(point) : null;
+  const table = mode === 'select' || mode === 'table' ? tableAt(point, mode === 'table') : null;
   if (table) {
     editTable(table, point);
     return;
   }
   const object = mode === 'select' || mode === 'text' ? objectAt(point) : null;
   if (object?.kind === kinds.text && !object.watermark && !object.tableId && object.horizontal) {
-    editText(object, point);
-    return;
+    if (editWord(object, point)) return;
   }
   if (mode === 'select') selectObject(object?.index ?? null, { showPanel: true });
   if (mode === 'image') chooseImage({ x, y });
