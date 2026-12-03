@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PdfEngine } from '../../public/pdf-editor/pdf.js';
 import { coreFonts, detectTables, matchingFont } from '../../public/pdf-editor/layout.js';
-import { scanLines } from '../../public/pdf-editor/scan.js';
+import { scanLines, withoutTableRules } from '../../public/pdf-editor/scan.js';
 
 const root = new URL('../../public/pdf-editor/', import.meta.url);
 const assets = await Promise.all(coreFonts.flatMap(font => ['Regular', 'Bold', 'Italic', 'BoldItalic']
@@ -55,6 +55,17 @@ const recognized = scanLines({ blocks: [{ paragraphs: [{ lines: [{ bbox: { x0: 7
   { text: '282', confidence: 99, bbox: { x0: 103, y0: 25, x1: 120, y1: 43 } },
 ] }] }] }] }, raster);
 assert.deepEqual(recognized.lines.map(line => line.text), ['279', '282']);
+const grid = {width: 200, height: 160, pixels: new Uint8ClampedArray(200 * 160 * 4).fill(255)};
+const pixelAt = (x, y) => (y * grid.width + x) * 4;
+const ink = (x, y) => grid.pixels.fill(0, pixelAt(x, y), pixelAt(x, y) + 3);
+for (const y of [15, 70, 125]) for (let x = 10; x < 190; x++) ink(x, y);
+for (const x of [10, 100, 189]) for (let y = 15; y <= 125; y++) ink(x, y);
+ink(95, 73);
+const cleaned = withoutTableRules(grid);
+assert.equal(cleaned[pixelAt(100, 70)], 255);
+assert.equal(cleaned[pixelAt(95, 73)], 0);
+assert.equal(grid.pixels[pixelAt(100, 70)], 0);
+assert.equal(withoutTableRules(raster), null);
 engine.addScanLayer(2, [{ ...recognized.lines[0], text: '279 282' }]);
 const scan = view(2).objects.find(object => object.blockSpec?.scanCover);
 const scannedWord = findWord(2, scan, '279');
