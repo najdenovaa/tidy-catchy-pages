@@ -534,33 +534,27 @@ export default function CentralizationSection({ wellData, mudDensity, drillingFl
     return Math.min(...results.map(r => r.standoff));
   }, [results]);
 
-  const totalCentralizers = useMemo(() => {
-    if (!autoResults) return null;
-    return autoResults.reduce((s, r) => s + r.totalCentralizers, 0);
-  }, [autoResults]);
-
   const runningIntervals = useMemo(() => mode === "auto" && autoResults
     ? autoResults.map((p,i) => ({id:"running-"+i,fromMD:p.fromMD,toMD:p.toMD,centralizersPerJoint:p.centralizersPerJoint,jointLength:autoJointLength,spec:autoSpec}))
     : intervals, [mode,autoResults,autoJointLength,autoSpec,intervals]);
 
-  // ─── Generate joint-by-joint placement schedule for field crew ───
   const jointSchedule = useMemo(() => {
-    if (!results || results.length === 0) return null;
+    if (!results?.length) return null;
+    return buildCentralizerJointSchedule(wellData.casingDepthMD, runningIntervals)
+      .map(row => ({ ...row, hasCentralizer: row.centralizerDepths.length > 0 }));
+  }, [results, runningIntervals, wellData.casingDepthMD]);
 
-    // Determine active intervals (from manual or auto mode)
-    const activeIntervals: CentralizerInterval[] = autoResults
-      ? autoResults.map(p => ({
-          id: makeId(),
-          fromMD: p.fromMD,
-          toMD: p.toMD,
-          centralizersPerJoint: p.centralizersPerJoint,
-          jointLength: autoJointLength,
-          spec: { ...autoSpec },
-        }))
-      : intervals;
-
-    return buildCentralizerJointSchedule(wellData.casingDepthMD, activeIntervals).map(row => ({ ...row, hasCentralizer: row.centralizerDepths.length > 0 }));
-  }, [results, intervals, autoResults, autoJointLength, autoSpec, wellData.casingDepthMD]);
+  const installedCounts = useMemo(() => {
+    const byInterval = new Map<string, number>();
+    let total = 0;
+    for (const row of jointSchedule ?? []) {
+      for (const point of row.placements) {
+        byInterval.set(point.intervalId, (byInterval.get(point.intervalId) ?? 0) + 1);
+        total++;
+      }
+    }
+    return { byInterval, total };
+  }, [jointSchedule]);
   useEffect(() => {
     onReportChange?.({
       mode, targetStandoff, autoSpec, chartSettings, jointLength: autoJointLength,
@@ -883,7 +877,7 @@ export default function CentralizationSection({ wellData, mudDensity, drillingFl
               <span>Расстановка центраторов · цель {calculatedTarget}%</span>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-normal text-muted-foreground">
-                  Всего: <span className="text-foreground font-medium">{totalCentralizers} шт.</span>
+                  Всего: <span className="text-foreground font-medium">{installedCounts.total} шт.</span>
                 </span>
 
               </div>
@@ -931,7 +925,7 @@ export default function CentralizationSection({ wellData, mudDensity, drillingFl
                       <TableCell className="text-xs px-2 py-1.5 font-medium">{r.centralizersPerJoint}</TableCell>
                       <TableCell className="text-xs px-2 py-1.5">{(autoJointLength / Math.max(0.01, r.centralizersPerJoint)).toFixed(1)}</TableCell>
                       <TableCell className={`text-xs px-2 py-1.5 font-medium ${standoffColor(r.standoffAchieved)}`}>{r.standoffAchieved}%</TableCell>
-                      <TableCell className="text-xs px-2 py-1.5 font-medium">{r.totalCentralizers}</TableCell>
+                      <TableCell className="text-xs px-2 py-1.5 font-medium">{installedCounts.byInterval.get(runningIntervals[i].id) ?? 0}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
