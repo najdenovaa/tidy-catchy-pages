@@ -16,7 +16,7 @@ import { allowedReportFigure, missingReportFigures, reportIncludes, requiresDisp
 import { planLogistics, normalizeLogisticsSettings } from "@/lib/cement-logistics";
 import { cementFleetLayoutFigure } from "@/lib/cement-fleet-layout";
 import { centralizerInventory } from "@/lib/cementing-equipment";
-import { centralizerMaterialGeometryKey } from "@/lib/materials-equipment-inventory";
+import { centralizerMaterialGeometryKey, equipmentMaterialInventory } from "@/lib/materials-equipment-inventory";
 import BasketStopCard from "@/components/BasketStopCard";
 import { resolveCentralizationReport, displacementReportKey, runDisplacementForReport, type CentralizationReportData, type DisplacementReportData, type DisplacementReportSettings, type CementingReportExtras } from "@/lib/cementing-report-data";
 import { buildStopStorageReportSvgs,buildBasketStopReportSvgs, buildCementingReportSvgs, buildHydraulicReportSvgs, buildDepthPressureReportSvgs, buildWellReportSvgs, rasterizeReportSvgs } from "@/lib/cementing-report-figures";
@@ -351,9 +351,13 @@ export default function Index() {
 
   const volumes = useMemo(() => calcSnapshot ? calculateVolumes(calcSnapshot.wellData, calcSnapshot.slurries, calcSnapshot.displacementFluids?.[0]?.compressionCoeff ?? 1.0) : null, [calcSnapshot]);
 
+  const calculatedMaterials = useMemo(
+    () => calcSnapshot && volumes ? calculateMaterials(calcSnapshot.slurries, calcSnapshot.buffers, calcSnapshot.wellData) : null,
+    [calcSnapshot, volumes],
+  );
   const materials = useMemo(
-    () => calcSnapshot && volumes ? calculateMaterials(calcSnapshot.slurries, calcSnapshot.buffers, {...calcSnapshot.wellData,equipment:wellData.equipment,centralizerMaterials:wellData.centralizerMaterials}) : null,
-    [calcSnapshot, volumes, wellData.equipment, wellData.centralizerMaterials]
+    () => calculatedMaterials && { ...calculatedMaterials, equipmentItems: equipmentMaterialInventory(wellData) },
+    [calculatedMaterials, wellData],
   );
 
   // Профиль центрирования → гидравлика (эксцентриситет по глубине)
