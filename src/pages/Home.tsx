@@ -1,6 +1,6 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
-import { Send, Mail, Phone, ChevronDown, FlaskConical, Droplets, Zap, Shield, UserCircle, Cable, Ruler, Wrench, FilePenLine } from "lucide-react";
+import { Send, Mail, Phone, ChevronDown, FlaskConical, Droplets, Zap, Shield, UserCircle, Cable, Ruler, Wrench, FilePenLine, ChevronRight } from "lucide-react";
 import deallsoftLogo from "@/assets/deallsoft-logo.png";
 import drillingBanner from "@/assets/drilling-banner.jpg";
 import engineeringGraphBg from "@/assets/engineering-graph-bg.mp4";
@@ -21,6 +21,12 @@ const AndroidIcon = ({ className }: { className?: string }) => (
     <path d="M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084.0338-.1667.0714-.2493.1092L5.5626 5.5586c-.0943-.1633-.3074-.2209-.4707-.1269-.1634.0943-.2214.3034-.1271.4707L6.9572 9.371C3.7029 11.3036 1.3796 14.9086 1 18.6464h22c-.3796-3.7378-2.7029-7.3428-5.9572-9.2754l1.993-3.4673c.0942-.1673.0362-.3764-.1272-.4707-.1633-.094-.3764-.0364-.4706.1269zm-11.398 6.0078c.6267 0 1.1345.5078 1.1345 1.1345 0 .6266-.5078 1.1344-1.1345 1.1344-.6266 0-1.1344-.5078-1.1344-1.1344 0-.6267.5078-1.1345 1.1344-1.1345zm9.9168 0c.6266 0 1.1344.5078 1.1344 1.1345 0 .6266-.5078 1.1344-1.1344 1.1344-.6267 0-1.1345-.5078-1.1345-1.1344 0-.6267.5078-1.1345 1.1345-1.1345z" />
   </svg>
 );
+
+const pdfEditorPath = "/pdf-editor/";
+const trackPdfEditor = () => recordSiteClick("pdf_editor");
+const trackPdfEditorAux = (event: MouseEvent<HTMLAnchorElement>) => {
+  if (event.button === 1) trackPdfEditor();
+};
 
 const modules = [
   { title: "Цементирование скважин", description: "Программа цементирования, цементные мосты, анализ качества", icon: FlaskConical, to: "/cementing", available: true },
@@ -129,7 +135,19 @@ export default function Home() {
         </header>
 
         <div className="home-module-stage relative isolate flex-1">
-          <IcebergBillboard />
+          <IcebergBillboard>
+            <a href={pdfEditorPath} onClick={trackPdfEditor} onAuxClick={trackPdfEditorAux}
+              className="home-pdf-module group flex items-center gap-3 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:border-primary/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:p-4">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary transition-colors group-hover:bg-primary/20">
+                <FilePenLine className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-foreground sm:text-base">Бесплатный PDF-редактор</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">Полнофункциональный редактор с распознаванием текста</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary" aria-hidden="true" />
+            </a>
+          </IcebergBillboard>
 
           <main className="flex-1 max-w-5xl mx-auto px-4 pt-2 pb-10 sm:pb-16 w-full">
             <div className="flex items-center justify-center gap-6 text-[11px] text-muted-foreground/70 mb-3">
@@ -193,7 +211,7 @@ export default function Home() {
                   Приложение Android
                 </a>
                 <span className="text-border" aria-hidden="true">|</span>
-                <a href="/pdf-editor/" onClick={() => recordSiteClick("pdf_editor")} onAuxClick={event => { if (event.button === 1) recordSiteClick("pdf_editor"); }} className="inline-flex items-center gap-1.5 hover:text-foreground transition-colors">
+                <a href={pdfEditorPath} onClick={trackPdfEditor} onAuxClick={trackPdfEditorAux} className="inline-flex items-center gap-1.5 hover:text-foreground transition-colors">
                   <FilePenLine className="w-3.5 h-3.5" aria-hidden="true" />
                   PDF-редактор
                 </a>
