@@ -18,8 +18,8 @@ const maxRows = 65;
 const maxColumns = 12;
 
 export class InlineEditor {
-  constructor({ layer, toolbar, stylebar, getPage, render, commit, message, loadFont, objectAction, makeRotationGrip, changed = () => {}, scanRect = () => null }) {
-    Object.assign(this, { layer, toolbar, stylebar, getPage, render, commit, message, loadFont, objectAction, makeRotationGrip, changed, scanRect });
+  constructor({ layer, toolbar, stylebar, getPage, render, commit, message, loadFont, objectAction, copyText, makeRotationGrip, changed = () => {}, scanRect = () => null }) {
+    Object.assign(this, { layer, toolbar, stylebar, getPage, render, commit, message, loadFont, objectAction, copyText, makeRotationGrip, changed, scanRect });
     this.fillColor = '#fff2a8';
     this.stylebar.addEventListener('input', event => this.styleInput(event));
     this.stylebar.addEventListener('click', event => this.action(event));
@@ -46,7 +46,6 @@ export class InlineEditor {
       input.setAttribute('aria-label', 'Текст на странице');
       input.maxLength = 12000;
       input.spellcheck = false;
-      if (draft.wordEdit) input.wrap = 'off';
       input.value = draft.text;
       this.layer.replaceChildren(input);
       this.textControls();
@@ -65,12 +64,19 @@ export class InlineEditor {
 
   newText(x, y, text = '', formatting = {}) {
     const page = this.getPage();
-    const left = Math.min(Math.max(x, 8), page.pageWidth - 80);
+    const size = formatting.size ?? 14;
+    const font = formatting.font ?? fonts[0];
+    const bold = formatting.bold ?? false;
+    this.measurer.font = `${formatting.italic ? 'italic ' : ''}${bold ? 700 : 400} ${size}px "${font}"`;
+    const pastedWidth = formatting.width && Math.max(formatting.width,
+      ...text.split('\n').map(line => this.measurer.measureText(line).width)) + 6;
+    const width = Math.min(page.pageWidth - 16, Math.max(12, pastedWidth ?? 80));
+    const left = Math.min(Math.max(x, 8), page.pageWidth - width - 8);
     const top = Math.max(y, 6);
     this.openText({
-      x: left, y: top, width: Math.max(58, page.pageWidth - left - 26), baseline: top + 13,
-      after: top, lineHeight: 18, indices: [], rows: 0, text, dirty: Boolean(text), shift: !text, size: 14, bold: false,
-      color: '#202538', font: fonts[0], ...formatting,
+      ...formatting, x: left, y: top, width: pastedWidth ? width : Math.max(58, page.pageWidth - left - 26),
+      baseline: top + size * .93, after: top, lineHeight: formatting.lineHeight ?? 18,
+      indices: [], rows: 0, text, dirty: Boolean(text), shift: !text, size, bold, color: formatting.color ?? '#202538', font,
     });
   }
 
@@ -81,7 +87,6 @@ export class InlineEditor {
     input.setAttribute('aria-label', 'Текст на странице');
     input.maxLength = 12000;
     input.spellcheck = false;
-    if (data.wordEdit) input.wrap = 'off';
     input.value = data.text;
     this.layer.replaceChildren(input);
     this.textControls();
@@ -101,10 +106,14 @@ export class InlineEditor {
     resize.type = 'button'; resize.className = 'text-resize';
     resize.title = 'Изменить ширину текстового поля'; resize.setAttribute('aria-label', resize.title);
     if (this.draft.scanCover || this.draft.wordEdit) {
-      const mask = document.createElement('div'); mask.className = 'scan-edit-mask';
-      mask.setAttribute('aria-hidden', 'true'); this.layer.append(mask);
+      for (const [index] of (this.draft.wordEdit?.covers ?? [(this.draft.wordEdit ?? this.draft.scanCover).raw]).entries()) {
+        const mask = document.createElement('div'); mask.className = 'scan-edit-mask';
+        mask.dataset.cover = index;
+        mask.setAttribute('aria-hidden', 'true'); this.layer.append(mask);
+      }
     }
-    if (!this.draft.wordEdit) this.layer.append(grip, resize);
+    this.layer.append(grip);
+    if (!this.draft.wordEdit) this.layer.append(resize);
   }
 
   resizeTo(width) {
@@ -195,6 +204,7 @@ export class InlineEditor {
       <button type="button" class="icon-button" data-action="turn-right" title="Повернуть ${subject} вправо" aria-label="Повернуть ${subject} вправо">${icon('rotate')}</button>
       <button type="button" class="icon-button danger-icon" data-action="delete-object" title="Удалить ${subject}" aria-label="Удалить ${subject}">${icon('trash')}</button>`);
     if (draft.mode === 'text') this.toolbar.insertAdjacentHTML('beforeend', `
+      <button type="button" class="icon-button" data-action="copy-text" title="Копировать текст" aria-label="Копировать текст">${icon('copy')}</button>
       <label>Ширина, мм <input name="text-width" type="number" min="1" step="1" aria-label="Ширина текстового поля, мм"></label>
       <button type="button" class="button outlined" data-action="expand-text" title="Расширить поле до правого края страницы">Расширить поле</button>`);
     this.toolbar.insertAdjacentHTML('beforeend', `
@@ -205,7 +215,7 @@ export class InlineEditor {
     this.toolbar.querySelector('[name="shift"]').checked = draft.shift;
     this.toolbar.querySelector('[name="shift"]').disabled = !!(draft.scanCover || draft.wordEdit);
     if (draft.wordEdit) {
-      for (const control of this.toolbar.querySelectorAll('[data-action^="turn"], [data-action="delete-object"], [data-action="expand-text"], [name="text-width"]')) {
+      for (const control of this.toolbar.querySelectorAll('[data-action^="turn"], [data-action="expand-text"], [name="text-width"]')) {
         (control.closest('label') ?? control).hidden = true;
       }
     }
@@ -340,8 +350,14 @@ export class InlineEditor {
     if (!draft) return null;
     if (draft.mode === 'text') {
       if (draft.wordEdit) {
-        const text = draft.text.replace(/[\r\n]+/g, ' ');
-        return { ...draft, text, lines: [text],
+        const text = (draft.wordEdit.rows?.length ?? 1) === 1 ? draft.text.replace(/[\r\n]+/g, ' ') : draft.text;
+        const measure = value => this.measure(value, draft.bold);
+        const paragraphs = text.split('\n');
+        const available = Math.max(2, this.getPage().pageWidth - draft.x - 3);
+        const width = Math.min(available, Math.max(draft.width, ...paragraphs.map(value => measure(value) + 4)));
+        const lines = paragraphs.some(value => measure(value) > available - 2)
+          ? wrapText(text, available - 2, measure) : paragraphs;
+        return { ...draft, text, width, lines,
           color: [...colorArray(draft.color).slice(0, 3), draft.alpha ?? 255], delta: 0 };
       }
       const lineHeight = draft.lineHeight * draft.size / draft.originalSize;
@@ -399,23 +415,25 @@ export class InlineEditor {
       });
       const left = parseFloat(node.style.left), top = parseFloat(node.style.top);
       const width = parseFloat(node.style.width), height = parseFloat(node.style.height);
+      Object.assign(this.layer.querySelector('.text-grip').style, { left: `${left}px`, top: `${Math.max(0, top - 26)}px` });
       if (!plan.wordEdit) {
-        Object.assign(this.layer.querySelector('.text-grip').style, { left: `${left}px`, top: `${Math.max(0, top - 26)}px` });
         Object.assign(this.layer.querySelector('.text-resize').style, { left: `${left + width - 5}px`, top: `${top + height / 2 - 12}px` });
         this.positionRotationGrip(left, top, width, height);
         const field = this.toolbar.querySelector('[name="text-width"]');
         if (document.activeElement !== field) field.value = String(Math.round(plan.width / pointsPerMillimeter * 10) / 10);
         field.max = String(Math.floor((this.getPage().pageWidth - plan.x - 3) / pointsPerMillimeter));
       }
-      const mask = this.layer.querySelector('.scan-edit-mask');
       const cover = plan.wordEdit ?? plan.scanCover;
-      const box = mask && this.scanRect(cover);
       const padding = plan.wordEdit ? 0 : 1;
-      if (box) Object.assign(mask.style, {
-        left: `${(box.x * this.getPage().pageWidth - padding) * scale}px`, top: `${(box.y * this.getPage().pageHeight - .65 * padding) * scale}px`,
-        width: `${(box.w * this.getPage().pageWidth + 2 * padding) * scale}px`, height: `${(box.h * this.getPage().pageHeight + 1.3 * padding) * scale}px`,
-        background: plan.wordEdit?.background ?? cover.color,
-      });
+      for (const mask of this.layer.querySelectorAll('.scan-edit-mask')) {
+        const box = this.scanRect({ raw: cover.covers?.[Number(mask.dataset.cover)] ?? cover.raw });
+        if (!box) continue;
+        Object.assign(mask.style, {
+          left: `${(box.x * this.getPage().pageWidth - padding) * scale}px`, top: `${(box.y * this.getPage().pageHeight - .65 * padding) * scale}px`,
+          width: `${(box.w * this.getPage().pageWidth + 2 * padding) * scale}px`, height: `${(box.h * this.getPage().pageHeight + 1.3 * padding) * scale}px`,
+          background: plan.wordEdit?.background ?? cover.color,
+        });
+      }
       return;
     }
     const table = this.layer.firstElementChild;
@@ -539,6 +557,7 @@ export class InlineEditor {
       case 'apply': this.finish(); return;
       case 'turn-left': this.objectAction?.(-90); return;
       case 'turn-right': this.objectAction?.(90); return;
+      case 'copy-text': this.copyText?.(); return;
       case 'delete-object': this.objectAction?.(null); return;
       case 'table-style': this.openTableStyle(); return;
       case 'fill-cell': case 'clear-fill': {
@@ -610,7 +629,7 @@ export class InlineEditor {
       event.preventDefault();
       event.stopPropagation();
       this.cancel();
-    } else if (event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey || this.draft?.wordEdit)) {
+    } else if (event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey || this.draft?.wordEdit && (this.draft.wordEdit.rows?.length ?? 1) === 1)) {
       event.preventDefault();
       this.finish();
     } else if (event.target.closest('.table-grip, .text-grip, .text-resize') && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
@@ -644,7 +663,7 @@ export class InlineEditor {
     const draft = this.draft;
     if (draft.mode === 'text') {
       const plan = this.plan();
-      moveTextBox(draft, x, y, page, Math.max(1, plan.lines.length) * plan.lineHeight);
+      moveTextBox(draft, x, y, page, Math.max(1, plan.lines.length) * plan.lineHeight, plan.width);
       this.updateDraft(); return;
     }
     draft.x = Math.max(3, Math.min(x, page.pageWidth - sum(draft.widths) - 3));
