@@ -1,3 +1,4 @@
+import { inferCasingType } from "@/lib/cement-norms";
 import { loadCalculation, recordCalculation } from '@/lib/calculation-archive';
 import type {CompleteProgramPlan} from '@/lib/optimizer-turnkey';
 import {bufferPlanningDefaults} from '@/lib/chemical-wash-recipes';
@@ -785,7 +786,7 @@ export default function Index() {
           <TabsContent value="logistics">
             <div data-tab-content="logistics">
               {calcSnapshot && pressureResult && materials ? (
-                <LogisticsSection pressure={pressureResult} materials={materials} slurries={calcSnapshot.slurries} settings={wellData.logistics} onSettingsChange={logistics => setWellData(w => ({ ...w, logistics }))} />
+                <LogisticsSection casingType={calcSnapshot.wellData.casingType ?? inferCasingType(calcSnapshot.wellData)} pressure={pressureResult} materials={materials} slurries={calcSnapshot.slurries} settings={wellData.logistics} onSettingsChange={logistics => setWellData(w => ({ ...w, logistics }))} />
               ) : (
                 <div className="text-center py-12 text-muted-foreground">Нажмите «РАСЧЁТ» для получения результатов</div>
               )}

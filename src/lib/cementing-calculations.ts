@@ -417,6 +417,8 @@ interface CementingMaterialItem {
   amount: number;
   unit: string;
   pricingName?: string;
+  pricingCatalogName?: string;
+  pricingId?: string;
 }
 
 export interface MaterialSummary {
@@ -1164,14 +1166,16 @@ export function calculateMaterials(
     if (vol > 0) {
       const res = calculateCement(vol, s.density, s.waterRatio, s.yieldPerTon);
       const dryMassKg = res.dryMass * 1000; // тонны → кг
-      cementItems.push({ name: s.name, amount: res.dryMass, unit: "т" });
+      const baseCement = s.labTargets?.baseCement;
+      cementItems.push({ name: s.name, amount: res.dryMass, unit: "т",
+        ...(baseCement && baseCement !== "auto" ? { pricingId: `cement:${baseCement}` } : {}) });
       waterForCement += res.waterVolume;
       s.additives.forEach(a => {
         const pctType = a.percentageType || 'bwoc';
         const computedMassKg = a.percentage > 0 ? calculateAdditiveMass(a.percentage, pctType, dryMassKg) : a.massKg;
         const label = pctType === 'bwob' ? `${a.percentage}% bwob` : `${a.percentage}% bwoc`;
         if (a.name && computedMassKg > 0) {
-          cementItems.push({ name: `  ${materialLabel(a)} (${label})`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a) });
+          cementItems.push({ name: `  ${materialLabel(a)} (${label})`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a), pricingCatalogName: a.name, pricingId: a.productId });
         }
       });
     }
@@ -1187,7 +1191,7 @@ export function calculateMaterials(
       const computedMassKg = a.percentage > 0 ? (a.percentage / 100) * bufferMassKg : a.massKg;
       if (computedMassKg > 0) additivesVolumeM3 += computedMassKg / (a.specificGravity && a.specificGravity > 0 ? a.specificGravity * 1000 : 1200);
       if (a.name && computedMassKg > 0) {
-        bufferItems.push({ name: `  ${materialLabel(a)}${a.percentage > 0 ? ` (${a.percentage}% от массы буфера)` : " (доза в кг)"}`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a) });
+        bufferItems.push({ name: `  ${materialLabel(a)}${a.percentage > 0 ? ` (${a.percentage}% от массы буфера)` : " (доза в кг)"}`, amount: computedMassKg, unit: "кг", pricingName: materialLabel(a), pricingCatalogName: a.name, pricingId: a.productId });
       }
     });
     waterForBuffers += Math.max(0, b.volume - additivesVolumeM3);

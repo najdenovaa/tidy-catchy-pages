@@ -1,3 +1,4 @@
+import type { CasingType } from "@/lib/cement-norms";
 import OperationEconomicsSection from "./OperationEconomicsSection";
 import { cementFleetLayout } from "@/lib/cement-fleet-layout";
 import { FLEET_SCHEMES, FLEET_MANUFACTURERS, FLEET_SOURCES, fleetTemplate, type FleetScheme } from "@/lib/cement-fleet-catalog";
@@ -13,6 +14,7 @@ interface Props {
   materials: MaterialSummary;
   slurries: SlurryInput[];
   settings?: LogisticsSettings;
+  casingType?: CasingType;
   onSettingsChange?: (s: LogisticsSettings) => void;
 }
 
@@ -22,7 +24,7 @@ const hm = (min: number) => {
   return `${Math.floor(roundedMinutes / 60)} ч ${String(roundedMinutes % 60).padStart(2, "0")} мин`;
 };
 
-export default function LogisticsSection({ pressure, materials, slurries, settings, onSettingsChange }: Props) {
+export default function LogisticsSection({ pressure, materials, slurries, settings, casingType, onSettingsChange }: Props) {
   const s=normalizeLogisticsSettings(settings??DEFAULT_LOGISTICS);
   const write=(next:LogisticsSettings)=>onSettingsChange?.(normalizeLogisticsSettings(next));
   useEffect(()=>{
@@ -132,7 +134,7 @@ export default function LogisticsSection({ pressure, materials, slurries, settin
         </table>
         {r.notes.map((n) => <div key={n} className="text-xs text-amber-700 dark:text-amber-500">⚠ {n}</div>)}
       </Card>
-      <OperationEconomicsSection plan={r} materials={materials} />
+      <OperationEconomicsSection plan={r} materials={materials} casingType={casingType} />
     </div>
   );
 }

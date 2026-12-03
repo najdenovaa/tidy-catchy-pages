@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import type { MaterialSummary } from "@/lib/cementing-calculations";
+import { CASING_TYPE_LABEL, type CasingType } from "@/lib/cement-norms";
 import type { LogisticsResult } from "@/lib/cement-logistics";
 import {
-  averageTravelSpeedKmh, calculateFullOperationCost, calculateOperationEconomics, readOperationEconomics,
+  calculateFullOperationCost, calculateOperationEconomics, readOperationEconomics,
   type Amount, type Money, type OperationEconomics, type Price, type Season, type VatMode,
 } from "@/lib/operation-economics";
 
@@ -60,9 +61,11 @@ function PriceFields({ label, price, onChange }: { label: string; price: Price; 
 const moneyText = (value: Money | null) =>
   value ? `${currency.format(value.net)} без НДС · ${currency.format(value.gross)} с НДС` : "Не рассчитано";
 
-export default function OperationEconomicsSection({ plan, materials }: { plan: LogisticsResult; materials: MaterialSummary }) {
+export default function OperationEconomicsSection({ plan, materials, casingType }: { plan: LogisticsResult; materials: MaterialSummary; casingType?: CasingType }) {
   const [inputs, setInputs] = useState(initialEconomics);
   const [memoryOnly, setMemoryOnly] = useState(false);
+  const [importStatus, setImportStatus] = useState("");
+  const [importing, setImporting] = useState(false);
   const update = (patch: Partial<OperationEconomics>) => {
     const next = { ...inputs, ...patch };
     setInputs(next);
@@ -71,8 +74,23 @@ export default function OperationEconomicsSection({ plan, materials }: { plan: L
       setMemoryOnly(false);
     } catch { setMemoryOnly(true); }
   };
+  const importRates = async (file: File) => {
+    setImporting(true);
+    setImportStatus("");
+    try {
+      if (file.size > 2_000_000) throw new Error("Справочник должен быть меньше 2 МБ.");
+      const { importOperationRates } = await import("@/lib/operation-economics-import");
+      const imported = importOperationRates(await file.arrayBuffer(), inputs);
+      update(imported.inputs);
+      setImportStatus(`Загружено строк со ставками и нормами: ${imported.loaded}.`);
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : "Не удалось открыть справочник.");
+    } finally {
+      setImporting(false);
+    }
+  };
   const total = calculateOperationEconomics(inputs, plan);
-  const operation = calculateFullOperationCost(inputs, total.total, materials);
+  const operation = calculateFullOperationCost(inputs, total.total, materials, casingType);
   const incomplete = total.incomplete + operation.incomplete;
   const { season } = inputs;
   const seasonName = season === "winter" ? "Зима" : "Лето";
@@ -84,6 +102,17 @@ export default function OperationEconomicsSection({ plan, materials }: { plan: L
           Экономика
         </summary>
         <div className="mt-4 space-y-4">
+          <div className="space-y-1 rounded-md border p-3 text-xs">
+            <label className="block font-medium" htmlFor="operation-rate-import">Загрузить справочник цен и норм Excel</label>
+            <input id="operation-rate-import" type="file" accept=".xlsx" disabled={importing}
+              className="block max-w-full" onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void importRates(file);
+              }} />
+            <p className="text-muted-foreground">Поля Excel обновляют расценки и нормы в этом браузере. Введённые вручную цены материалов сохраняются.</p>
+            {importStatus && <p role="status">{importStatus}</p>}
+          </div>
           <section aria-label="Затраты по технике" className="space-y-3">
             <h3 className="text-sm font-semibold">Техника и топливо</h3>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -95,7 +124,7 @@ export default function OperationEconomicsSection({ plan, materials }: { plan: L
               </label>
               <NumberField label="Плечо в одну сторону, км" value={inputs.distance} onChange={distance => update({ distance })} />
               <div className="self-end rounded bg-muted/50 px-2 py-1 text-xs tabular-nums">
-                <div className="text-muted-foreground">Путь туда и обратно при {averageTravelSpeedKmh} км/ч</div>
+                <div className="text-muted-foreground">Путь туда и обратно при {inputs.travelSpeedKmh} км/ч</div>
                 <output aria-label="Время в пути туда и обратно">{valueText(total.travelHours, "ч")}</output>
               </div>
             </div>
@@ -203,11 +232,13 @@ export default function OperationEconomicsSection({ plan, materials }: { plan: L
 
           <section aria-labelledby="economics-extra" className="space-y-3 border-t pt-4">
             <h3 id="economics-extra" className="text-sm font-semibold">Дополнительные затраты</h3>
-            {operation.services.map(({ id, name, config, cost }) => (
+            {casingType && Object.keys(inputs.serviceHoursByCasing.laboratory ?? {}).length > 0 &&
+              <p className="text-xs text-muted-foreground">Часы по справочнику для типа колонны «{CASING_TYPE_LABEL[casingType]}».</p>}
+            {operation.services.map(({ id, name, config, hours: calculatedHours, cost }) => (
               <fieldset key={id} className="space-y-2 rounded-md border p-3">
                 <legend className="px-1 text-sm font-medium">{name}</legend>
                 <div className="grid items-end gap-3 sm:grid-cols-[minmax(7rem,1fr)_3fr]">
-                  <NumberField label="Часы работы" value={config.hours} onChange={hours =>
+                  <NumberField label="Часы работы" value={config.hours} placeholder={automaticHours(calculatedHours)} onChange={hours =>
                     update({ services: { ...inputs.services, [id]: { ...config, hours } } })} />
                   <PriceFields label="Стоимость часа, ₽/ч" price={config.hourly} onChange={hourly =>
                     update({ services: { ...inputs.services, [id]: { ...config, hourly } } })} />
