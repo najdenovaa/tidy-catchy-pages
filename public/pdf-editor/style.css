@@ -443,6 +443,7 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
   font: 700 13px/1 system-ui; letter-spacing: 1px; cursor: pointer;
 }
 .page-menu {
+  max-height: min(60vh, 30rem); overflow-y: auto;
   position: fixed; z-index: 30; min-width: min(212px, calc(100vw - 12px)); max-width: calc(100vw - 12px);
   max-height: calc(100dvh - 12px); overflow: auto; padding: 4px; background: white;
   border: 1px solid #dfe1ee; border-radius: 9px; box-shadow: 0 8px 26px #25203b29;

@@ -817,6 +817,53 @@ export class PdfEngine {
     });
   }
 
+  writeWord(index, plan) {
+    const { wordEdit } = plan;
+    this.flow(index, { ...plan, delta: 0 }, (page, size, insertAt) => {
+      let position = insertAt;
+      if (wordEdit.renderMode === 3) {
+        const box = this.displayRect(page, wordEdit.raw);
+        const mask = this.tableFill(page, size, box.x * size.width, box.y * size.height,
+          box.w * size.width, box.h * size.height, wordEdit.background);
+        this.insert(page, mask, position++);
+      }
+      const draw = (line, sourceWord = null) => {
+        if (!line.text.trim()) return;
+        const matrix = this.lineMatrix(page, size, line.x, line.baseline);
+        const metrics = this.fontMetrics(line.font, line.bold, line.italic);
+        const advance = [...line.text.trim()].reduce((sum, char) => sum + metrics.advance(char), 0) * line.size;
+        if (advance > line.width) {
+          matrix[0] *= line.width / advance;
+          matrix[1] *= line.width / advance;
+        }
+        let first = true;
+        const id = sourceWord ? crypto.randomUUID() : plan.id;
+        const objects = this.textParts(line, matrix);
+        const invisible = sourceWord && wordEdit.renderMode === 3;
+        for (const object of objects) {
+          this.insert(page, object, position++);
+          if (invisible) check(this.api.FPDFTextObj_SetTextRenderMode(object, 3), 'Не удалось сохранить поисковый слой.');
+          this.markLayout(object, 'ListPDFText', id, first ? {
+            text: line.text, width: line.width, lineHeight: line.size * 1.25, rows: 1, first: 0, font: line.font,
+            underline: !!line.underline, strike: !!line.strike,
+            scanCover: invisible ? { raw: sourceWord.raw, color: wordEdit.background, size: Math.max(2, Math.min(120, line.size)) } : undefined,
+          } : null);
+          first = false;
+        }
+        if (!invisible) {
+          for (const decoration of this.textDecorations(page, size, { ...line, y: line.baseline }, objects)) {
+            this.insert(page, decoration, position++);
+            this.markLayout(decoration, 'ListPDFText', id);
+          }
+        }
+      };
+      for (const word of wordEdit.before) draw({ ...wordEdit.original, ...word }, word);
+      draw(plan);
+      for (const word of wordEdit.after) draw({ ...wordEdit.original, ...word }, word);
+      return 0;
+    });
+  }
+
   tablePath(page, dimensions, points, color, lineWidth) {
     const a = this.api;
     const pdfPoints = points.map(([x, y]) => this.documentPoint(page, x / dimensions.width, y / dimensions.height));
@@ -1045,7 +1092,7 @@ export class PdfEngine {
     });
   }
 
-  wordAt(index, x, y, objectIndex) {
+  wordAt(index, x, y, objectIndex, includePunctuation = false) {
     return this.page(index, page => {
       const a = this.api;
       const object = a.FPDFPage_GetObject(page, objectIndex);
@@ -1063,7 +1110,7 @@ export class PdfEngine {
           const unicode = a.FPDFText_GetUnicode(textPage, index);
           if (!unicode || unicode > 0x10ffff) return '';
           const char = String.fromCodePoint(unicode);
-          return /[\p{L}\p{M}\p{N}]/u.test(char) ? char : '';
+          return (includePunctuation ? /\S/u : /[\p{L}\p{M}\p{N}]/u).test(char) ? char : '';
         };
         if (!read(point)) return null;
         let start = point, end = point + 1;
@@ -1081,6 +1128,85 @@ export class PdfEngine {
           }
           return raw.every(Number.isFinite) ? { raw, label: text } : null;
         });
+      } finally {
+        a.FPDFText_ClosePage(textPage);
+      }
+    });
+  }
+
+  editableWord(index, x, y, source, area = null) {
+    return this.page(index, page => {
+      const a = this.api;
+      const object = a.FPDFPage_GetObject(page, source.index);
+      const textPage = a.FPDFText_LoadPage(page);
+      if (!textPage) return null;
+      try {
+        const [left, top] = this.documentPoint(page, x, y);
+        const hit = a.FPDFText_GetCharIndexAtPos(textPage, left, top, 2, 2);
+        if (!object || !area && (hit < 0 || a.FPDFText_GetTextObject(textPage, hit) !== object)) return null;
+        const count = a.FPDFText_CountChars(textPage);
+        const words = [];
+        let current;
+        this.memory(48, ptr => {
+          for (let i = 0; i < count; i++) {
+            if (a.FPDFText_GetTextObject(textPage, i) !== object || a.FPDFText_IsGenerated(textPage, i)) {
+              if (current && a.FPDFText_IsGenerated(textPage, i)) current = null;
+              continue;
+            }
+            const unicode = a.FPDFText_GetUnicode(textPage, i);
+            const char = unicode > 0 && unicode <= 0x10ffff ? String.fromCodePoint(unicode) : '';
+            if (!char || /\s/u.test(char)) { current = null; continue; }
+            if (!a.FPDFText_GetCharBox(textPage, i, ptr, ptr + 8, ptr + 16, ptr + 24)) continue;
+            const [x0, x1, y0, y1] = [0, 8, 16, 24].map(offset => a.pdfium.getValue(ptr + offset, 'double'));
+            const origin = a.FPDFText_GetCharOrigin(textPage, i, ptr + 32, ptr + 40)
+              ? this.screenPoint(page, a.pdfium.getValue(ptr + 32, 'double'), a.pdfium.getValue(ptr + 40, 'double'))
+              : [source.origin, source.baseline];
+            if (!current) {
+              current = { text: '', raw: [x0, y0, x1, y1], origin, selected: false };
+              words.push(current);
+            }
+            current.text += char;
+            current.selected ||= i === hit;
+            const raw = current.raw;
+            raw[0] = Math.min(raw[0], x0); raw[1] = Math.min(raw[1], y0);
+            raw[2] = Math.max(raw[2], x1); raw[3] = Math.max(raw[3], y1);
+          }
+        });
+        const first = words.findIndex(word => {
+          if (!area) return word.selected;
+          const box = this.displayRect(page, word.raw);
+          return box.x + box.w / 2 >= area.x && box.x + box.w / 2 <= area.x + area.w
+            && box.y + box.h / 2 >= area.y && box.y + box.h / 2 <= area.y + area.h;
+        });
+        if (first < 0) return null;
+        let end = first + 1;
+        if (area) {
+          while (end < words.length) {
+            const box = this.displayRect(page, words[end].raw);
+            if (box.x + box.w / 2 > area.x + area.w || box.x + box.w / 2 < area.x) break;
+            if (box.y + box.h / 2 > area.y + area.h || box.y + box.h / 2 < area.y) break;
+            end++;
+          }
+        }
+        const selected = { ...words[first], raw: [...words[first].raw] };
+        for (const word of words.slice(first + 1, end)) {
+          selected.text += ' ' + word.text;
+          selected.raw[0] = Math.min(selected.raw[0], word.raw[0]);
+          selected.raw[1] = Math.min(selected.raw[1], word.raw[1]);
+          selected.raw[2] = Math.max(selected.raw[2], word.raw[2]);
+          selected.raw[3] = Math.max(selected.raw[3], word.raw[3]);
+        }
+        const { width, height } = this.dimensions(page);
+        const layout = word => {
+          const box = this.displayRect(page, word.raw);
+          return { text: word.text, raw: word.raw,
+            x: Math.min(word.origin[0], box.x) * width, y: box.y * height,
+            width: Math.max(2, (box.x + box.w - Math.min(word.origin[0], box.x)) * width),
+            baseline: word.origin[1] * height };
+        };
+        return { ...layout(selected), before: words.slice(0, first).map(layout),
+          after: words.slice(end).map(layout),
+          renderMode: a.FPDFTextObj_GetTextRenderMode(object) };
       } finally {
         a.FPDFText_ClosePage(textPage);
       }
