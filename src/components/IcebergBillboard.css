@@ -53,6 +53,15 @@
 
 .sts-billboard { justify-self: end; }
 
+.home-pdf-module {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: center;
+  width: min(22rem, calc(100% - 2rem));
+  margin-bottom: .75rem;
+  pointer-events: auto;
+}
+
 .sts-billboard .iceberg-billboard__caption {
   right: 18px;
   left: auto;
@@ -108,8 +117,18 @@
 
 @media (min-width: 768px) {
   /* Use the gutters beside the module grid to keep the cards within the first screen. */
-  .iceberg-placement { height: clamp(124px, 9.5vw, 182px); }
-  .iceberg-billboard { width: clamp(240px, calc(100% - 29rem), 540px); }
+  .iceberg-placement {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22rem) minmax(0, 1fr);
+    height: clamp(124px, 9.5vw, 182px);
+  }
+  .iceberg-billboard { width: min(100%, clamp(240px, calc(50vw - 29rem), 540px)); }
+  .home-pdf-module {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    width: 100%;
+    margin: 1.25rem 0 0;
+  }
 }
 
 @media (max-width: 640px) {

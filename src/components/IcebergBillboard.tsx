@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { recordSiteClick } from "@/lib/ad-banner-clicks";
 import "./IcebergBillboard.css";
 
 /** Decorative streams terminate at the existing module card; partner logos retain their links. */
-export default function IcebergBillboard() {
-  const placementRef = useRef<HTMLElement>(null);
+export default function IcebergBillboard({ children }: { children: ReactNode }) {
+  const placementRef = useRef<HTMLDivElement>(null);
   const [paths, setPaths] = useState<string[]>([]);
 
   useLayoutEffect(() => {
@@ -57,7 +57,7 @@ export default function IcebergBillboard() {
           </g>
         ))}
       </svg>
-      <aside ref={placementRef} className="iceberg-placement" aria-label="Химия и сервис цементирования">
+      <div ref={placementRef} className="iceberg-placement">
         <a className="iceberg-billboard" href="https://igchem.ru/" target="_blank"
           onClick={() => recordSiteClick("iceberg")}
           onAuxClick={event => { if (event.button === 1) recordSiteClick("iceberg"); }}
@@ -67,6 +67,7 @@ export default function IcebergBillboard() {
           <img className="iceberg-billboard__logo" src="/ads/iceberg-logo.webp" width="280" height="142" alt="Айсберг · IG chemical" />
           <span className="iceberg-billboard__caption">Химия и материалы для бурения и цементирования скважин</span>
         </a>
+        {children}
         <a className="iceberg-billboard sts-billboard" href="https://stskzn.com/" target="_blank"
           onClick={() => recordSiteClick("sts")}
           onAuxClick={event => { if (event.button === 1) recordSiteClick("sts"); }}
@@ -82,7 +83,7 @@ export default function IcebergBillboard() {
           <img className="sts-billboard__logo" src="/ads/sts-logo.png" width="492" height="117" alt="СпецТехСервис" />
           <span className="iceberg-billboard__caption">Сервисные услуги цементирования скважин</span>
         </a>
-      </aside>
+      </div>
     </>
   );
 }
