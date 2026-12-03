@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
+import { marketOperationEconomics, migrateOperationEconomics } from "@/lib/operation-economics-defaults";
 import type { MaterialSummary } from "@/lib/cementing-calculations";
 import { CASING_TYPE_LABEL, type CasingType } from "@/lib/cement-norms";
 import type { LogisticsResult } from "@/lib/cement-logistics";
@@ -8,7 +9,7 @@ import {
   type Amount, type Money, type OperationEconomics, type Price, type Season, type VatMode,
 } from "@/lib/operation-economics";
 
-const storageKey = "deallsoft:operation-economics:v2";
+const storageKey = "deallsoft:operation-economics:v3";
 const inputClass = "h-8 w-full rounded border border-border bg-background px-2 text-sm";
 const currency = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
 const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -19,9 +20,11 @@ function initialEconomics() {
   try {
     const saved = localStorage.getItem(storageKey);
     if (saved !== null) return readOperationEconomics(JSON.parse(saved));
-    return readOperationEconomics(JSON.parse(localStorage.getItem("deallsoft:operation-economics:v1") ?? "null"), true);
+    const previous = localStorage.getItem("deallsoft:operation-economics:v2");
+    if (previous !== null) return migrateOperationEconomics(JSON.parse(previous));
+    return migrateOperationEconomics(JSON.parse(localStorage.getItem("deallsoft:operation-economics:v1") ?? "null"), true);
   } catch {
-    return readOperationEconomics(null);
+    return marketOperationEconomics;
   }
 }
 
@@ -81,7 +84,9 @@ export default function OperationEconomicsSection({ plan, materials, casingType 
       if (file.size > 2_000_000) throw new Error("Справочник должен быть меньше 2 МБ.");
       const { importOperationRates } = await import("@/lib/operation-economics-import");
       const imported = importOperationRates(await file.arrayBuffer(), inputs);
-      update(imported.inputs);
+      update({ ...imported.inputs, catalogPrices: {
+        ...marketOperationEconomics.catalogPrices, ...imported.inputs.catalogPrices,
+      } });
       setImportStatus(`Загружено строк со ставками и нормами: ${imported.loaded}.`);
     } catch (error) {
       setImportStatus(error instanceof Error ? error.message : "Не удалось открыть справочник.");
@@ -102,6 +107,16 @@ export default function OperationEconomicsSection({ plan, materials, casingType 
           Экономика
         </summary>
         <div className="mt-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-xs">
+            <p className="text-muted-foreground">Среднерыночные ставки уже подставлены. Их можно изменить для своей сметы.</p>
+            <button type="button" className="rounded border px-2 py-1 font-medium" disabled={importing}
+              onClick={() => {
+                update({ ...marketOperationEconomics, distance: inputs.distance, season: inputs.season });
+                setImportStatus("Восстановлены среднерыночные ставки и нормы.");
+              }}>
+              Вернуть среднерыночные ставки
+            </button>
+          </div>
           <div className="space-y-1 rounded-md border p-3 text-xs">
             <label className="block font-medium" htmlFor="operation-rate-import">Загрузить справочник цен и норм Excel</label>
             <input id="operation-rate-import" type="file" accept=".xlsx" disabled={importing}
