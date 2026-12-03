@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { coreFonts, detectTables, matchingFont, tableFromRegion } from './layout.js';
 import { InlineEditor } from './inline.js';
 import { Comments } from './comments.js';
-import { background, prepareOCR, recognizePage } from './scan.js';
+import { background, prepareOCR, recognizePage } from './scan.js?v=table-rules';
 import { bindPinch, containImage, resizeImage } from './gestures.js';
 import { fileMimes, inputFormat, officeToPdf, pdfToOffice } from './convert.js';
 import { readArtwork } from './stamps.js';

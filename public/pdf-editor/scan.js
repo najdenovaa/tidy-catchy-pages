@@ -149,6 +149,39 @@ async function imageBlob(image, angle = 0) {
   return blob;
 }
 
+export function withoutTableRules(view) {
+  const { width, height, pixels } = view;
+  const dark = index => pixels[index] + pixels[index + 1] + pixels[index + 2] < 430;
+  const findRuns = (lineCount, lineLength, stride, step) => {
+    const runs = [];
+    const minimum = Math.max(50, Math.round(lineLength * .16));
+    let distinct = 0, last = -3;
+    for (let line = 0; line < lineCount; line++) {
+      let start = 0;
+      const base = line * stride;
+      for (let position = 0; position <= lineLength; position++) {
+        if (position < lineLength && dark(base + position * step)) continue;
+        if (position - start >= minimum) {
+          runs.push([base + start * step, base + position * step, step]);
+          if (line > last + 1 && last !== line) distinct++;
+          last = line;
+        }
+        start = position + 1;
+      }
+    }
+    return { runs, distinct };
+  };
+  const horizontal = findRuns(height, width, width * 4, 4);
+  if (horizontal.distinct < 3) return null;
+  const vertical = findRuns(width, height, 4, width * 4);
+  if (vertical.distinct < 2) return null;
+  const clean = new Uint8ClampedArray(pixels);
+  for (const [start, end, step] of [...horizontal.runs, ...vertical.runs]) {
+    for (let index = start; index < end; index += step) clean.fill(255, index, index + 3);
+  }
+  return clean;
+}
+
 function resultScore(result) {
   let letters = 0;
   for (const { text } of result.lines) letters += text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
@@ -165,7 +198,18 @@ export async function recognizePage(worker, view, confidence) {
 
   const first = photo.uneven || photo.angle ? photo.image : original;
   const angle = first === original ? 0 : photo.angle;
-  const primary = await recognize(first, angle);
+  let primary = await recognize(first, angle);
+  const table = !photo.angle && withoutTableRules(view);
+  if (table) {
+    // Remove rules only for OCR. Word separation and PDF output still use the original pixels.
+    await worker.setParameters({ tessedit_pageseg_mode: '11' });
+    try {
+      const result = await recognize(new ImageData(table, view.width, view.height), 0);
+      if (resultScore(result) > resultScore(primary)) primary = result;
+    } finally {
+      await worker.setParameters({ tessedit_pageseg_mode: '3' });
+    }
+  }
   if (first === original && primary.lines.length &&
       primary.doubtful <= resultScore(primary) * .035) return primary;
 
