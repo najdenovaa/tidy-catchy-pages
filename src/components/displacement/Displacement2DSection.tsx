@@ -1,3 +1,4 @@
+import D2CleanupComparison from "./D2CleanupComparison";
 import D2AnnularBalance from './D2AnnularBalance';
 import D2Placement from './D2Placement';
 import D2CrossSection from './D2CrossSection';
@@ -161,6 +162,13 @@ export default function Displacement2DSection(p: {
           <p className="text-muted-foreground w-full">Отключение исключает расчёт состава выбранного пространства. При отключённой трубе подача у башмака остаётся заданной расписанием и вместимостью колонны. При отключённом затрубье расход из трубы считается заданным; противодавление затрубья не рассчитывается.</p>
         </div>
         <D2TimingControls settings={timeSettings} onChange={setTimeSettings} annulusEnabled={annulusEnabled}/>
+        {annulusEnabled && <D2CleanupComparison
+          key={displacementReportKey(p, { fine, rotationRpm: rpm, settleMin: 0, maxTimeStepS: timeSettings.maxTimeStepS })}
+          input={{ wellData: p.wellData, slurries: p.slurries, buffers: p.buffers, drillingFluid: p.drillingFluid,
+            displacementFluids: p.displacementFluids, volumes: p.volumes, flushTimeMin: p.flushTimeMin, flushVolumeM3: p.flushVolumeM3 }}
+          baseline={{ fine, rotationRpm: rpm, maxTimeStepS: timeSettings.maxTimeStepS }}
+        />}
+
         {run?.result?.summary.timing&&<div className="rounded border p-2 space-y-1">{timingRows({},run.result.summary.timing).slice(3).map(([name,value])=><p key={name}>{name}: {typeof value==='number'?Number(value.toPrecision(8)):value}</p>)}{!run.result.summary.timing.complete&&<p role="alert" className="text-destructive">Расчёт обрезан. Конечное состояние операции не достигнуто.</p>}</div>}
         {!run && !busy && (
           <p className="text-muted-foreground">
