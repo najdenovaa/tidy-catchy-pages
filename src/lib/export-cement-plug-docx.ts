@@ -77,6 +77,7 @@ export interface CementPlugExportData {
   visualizationImage?: string;
   placementSchemeImage?: string;
   slumpDiagramImage?: string;
+  coupledDiagramImage?: string;
   pressureChartImage?: string;
 }
 
@@ -480,6 +481,10 @@ export async function exportCementPlugToDocx(data: CementPlugExportData, options
     children.push(new Paragraph({ children: [new PageBreak()] }));
     children.push(heading("16. Продольное сечение"));
     children.push(imageFromDataUrl(data.visualizationImage, 580, 380));
+  }
+  if (data.coupledDiagramImage) {
+    children.push(textP('Связанный расчёт растекания', { bold: true }));
+    children.push(imageFromDataUrl(data.coupledDiagramImage, 580, 380));
   }
   if (data.slumpDiagramImage) {
     children.push(textP('После растекания · сценарий', { bold: true }));
