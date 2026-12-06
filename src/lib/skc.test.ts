@@ -1,3 +1,5 @@
+import { buildJobSignature } from "./job-signature";
+import { calculateWashoutScenario } from "./job-signature-scenario";
 import { describe, it, expect } from "vitest";
 import { analyzeSkc, syntheticSkcCsv } from "./skc-analysis";
 import { parseText, guessMapping, toSeries } from "./skc-import";
@@ -79,5 +81,45 @@ describe("Калибровка в расчёте", () => {
     expect(max(p2)).toBeGreaterThan(max(plan));
     const st = plan.points.find((p) => p.pumpRateLps > 0)!;
     expect(st.surfaceStaticMPa).toBeDefined();
+  });
+});
+
+describe("План-факт по измеренному возврату", () => {
+  it("различает подачу и возврат, совмещает по времени и не интегрирует пропуски", () => {
+    const raw = parseText([
+      "Время мин;Q Out m3/min;Плотность возврата кг/м3;Расход закачки л/с;Давление МПа",
+      "0;0,6;1200;12;10", "1;0,6;1200;12;11", "2;;1200;12;12",
+      "7;0,9;1300;12;13", "8;0,9;1300;12;14",
+    ].join("\n"));
+    const mapping = guessMapping(raw);
+    expect(mapping.columns).toMatchObject({ rate: 3, returnRate: 1, returnDensity: 2 });
+    const data = toSeries(raw, mapping).points;
+    expect(data[0]).toMatchObject({ q: 12, qOut: 10, rhoOut: 1.2 });
+    const signature = buildJobSignature(plan, data, 1, 2);
+    expect(signature.rows.find(row => row.time === 1)?.factPressure).toBe(10);
+    expect(signature.rows.find(row => row.time === 2)?.factVolume).toBeCloseTo(.6);
+    expect(signature.rows.find(row => row.time === 5.5)?.factReturn).toBeNull();
+    expect(signature.rows.find(row => row.time === 9)?.factVolume).toBeNull();
+    expect(signature.measuredMinutes).toBeCloseTo(2);
+  });
+
+  it("сравнивает дополнительную затрубную вместимость при неизменных назначенных объёмах", () => {
+    const geometry = { ...well, wellDepthMD: 3000, wellDepthTVD: 3000, casingDepthMD: 3000, ckodDepth: 2980,
+      casingOD: 178, cavernCoeff: 1, trajectory: [], reservoirLayers: [] };
+    const mode = (volumeM3: number) => [{ rateLps: 1000 / 60, volumeM3, volumeMode: "manual" as const }];
+    const input = { wellData: geometry, drillingFluid: mud, buffers: [{ ...buffers[0], volume: 4, flowRateSteps: mode(4) }],
+      slurries: [{ ...slurries[0], topDepthMD: 300, flowRateSteps: mode(20) }, { ...slurries[1], topDepthMD: 2200, flowRateSteps: mode(15) }],
+      displacementFluids: [{ ...disps[0], flowRateSteps: [{ rateLps: 1000 / 60, volumeM3: 0 }] }],
+      fractureGradient: 18, flushTimeMin: 0, flushVolumeM3: 0 };
+    const basePlan = calculatePressureProfile(geometry, input.slurries, input.buffers, mud, input.displacementFluids,
+      18, calculateVolumes(geometry, input.slurries, 1).displacementVolumeWithCompression, 0, 0, { fast: true });
+    const scenario = calculateWashoutScenario(input, geometry, basePlan, { fromMD: 2400, toMD: 2800, diameterMm: 248.2 });
+    expect(scenario.extraAnnularM3).toBeCloseTo(4.70938, 4);
+    expect(scenario.pressure.processContract?.wellVolumeM3).toBeCloseTo(basePlan.processContract!.wellVolumeM3);
+    expect(geometry.cavernCoeff).toBe(1);
+    const comparison = buildJobSignature(basePlan, [], 0, 2, scenario.pressure);
+    expect(comparison.rows.some(row => row.planPressure !== null && row.scenarioPressure !== null
+      && Math.abs(row.planPressure - row.scenarioPressure) > .1)).toBe(true);
+    expect(comparison.rows.every(row => row.factReturn === null)).toBe(true);
   });
 });

@@ -315,3 +315,26 @@ describe("Цементный мост: осложнения в итогах", ()
     [a.best, ...a.alternatives].filter(Boolean).forEach((x) => expect(x!.densityGcm3).toBeGreaterThanOrEqual(Math.min(need, 1.85) - 1e-9));
   });
 });
+
+it("сохраняет объёмы цемента и верхнего буфера при недопродавке через переход диаметров", () => {
+  const sections = [
+    { fromMD: 0, toMD: 2610, od: 127, id: 108 },
+    { fromMD: 2610, toMD: 2650, od: 89, id: 60 },
+  ];
+  const input = base({ underDisplacementM3: 0.3 });
+  input.well.pipeSections = sections;
+  const result = calculateBalancedPlug(input);
+  const measured = (from: number, to: number, space: "annulus" | "pipe") => sections.reduce((sum, section) => {
+    const length = Math.max(0, Math.min(to, section.toMD) - Math.max(from, section.fromMD));
+    return sum + length * (space === "pipe" ? A(section.id) : A(result.boreDiamUsed) - A(section.od));
+  }, 0);
+  for (const space of ["pipe", "annulus"] as const) {
+    const cement = result.fluidColumns.find(column => column.location === space && column.label.startsWith(input.cement.name))!;
+    expect(measured(cement.topMD, cement.bottomMD, space))
+      .toBeCloseTo(space === "pipe" ? result.cementVolumePipe : result.cementVolumeAnn, 3);
+    const buffer = result.fluidColumns.find(column => column.location === space && column.label.startsWith(input.spacer.name))!;
+    expect(measured(buffer.topMD, buffer.bottomMD, space)).toBeCloseTo(space === "pipe"
+      ? input.spacerVolumeAboveM3 - result.spacerAboveVolumeAnnM3! : result.spacerAboveVolumeAnnM3!, 6);
+  }
+  expect(result.fluidColumns.find(column => column.location === "pipe" && column.label.startsWith(input.cement.name))!.topMD).toBeLessThan(2610);
+});

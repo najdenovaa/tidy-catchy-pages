@@ -157,7 +157,8 @@ export function simulatePlugPressures(
   const stages: { name: string; fluid: FluidKey; volumeM3: number; rateLs: number }[] = [];
   if (input.useViscousPad && input.spacerVolumeBelowM3 > 0) stages.push({ name: "Вязкая пачка", fluid: "pad", volumeM3: input.spacerVolumeBelowM3, rateLs: input.pumpRateSpacerLs });
   // Верхний буфер делится как в программе: затрубная часть — перед цементом, трубная — после
-  const spAnn = results.annArea * results.spacerAboveHeightAnnMD, spPipe = Math.max(0, input.spacerVolumeAboveM3 - spAnn);
+  const spAnn = results.spacerAboveVolumeAnnM3 ?? results.annArea * results.spacerAboveHeightAnnMD;
+  const spPipe = results.pumpingStages.find(stage => stage.name === "Верхний буфер (трубное)")?.volumeM3 ?? 0;
   if (spAnn > 0) stages.push({ name: "Буфер (затрубье)", fluid: "spacer", volumeM3: spAnn, rateLs: input.pumpRateSpacerLs });
   stages.push({ name: "Цемент", fluid: "cement", volumeM3: results.cementVolumeTotal, rateLs: input.pumpRateCementLs });
   if (spPipe > 0) stages.push({ name: "Буфер (трубы)", fluid: "spacer", volumeM3: spPipe, rateLs: input.pumpRateSpacerLs });
