@@ -24,6 +24,7 @@ import deallsoftLogo from "@/assets/deallsoft-logo.png";
 import CementPlugVisualization from "@/components/CementPlugVisualization";
 import PlugSurveySection from "@/components/PlugSurveySection";
 import PlugSlumpSection from "@/components/PlugSlumpSection";
+import CoupledPlugSection from "@/components/CoupledPlugSection";
 import CementPlugPressureChart from "@/components/CementPlugPressureChart";
 import CementPlugAnimation from "@/components/CementPlugAnimation";
 import Plug3D from "@/components/plug3d/Plug3D";
@@ -150,6 +151,7 @@ export default function CementPlug() {
   const vizRef = useRef<HTMLDivElement>(null);
   const placementSchemeRef = useRef<HTMLDivElement>(null);
   const slumpDiagramRef = useRef<HTMLDivElement>(null);
+  const coupledDiagramRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
 
   /* ── Dashboard integration ── */
@@ -568,8 +570,12 @@ export default function CementPlug() {
       let chartImage: string | undefined;
       let placementSchemeImage: string | undefined;
       let slumpDiagramImage: string | undefined;
+      let coupledDiagramImage: string | undefined;
       if (vizRef.current) {
         try { vizImage = await captureSvgAsDataUrl(vizRef.current); } catch (e) { console.warn('Viz capture failed:', e); }
+      }
+      if (coupledDiagramRef.current) {
+        try { coupledDiagramImage = await captureSvgAsDataUrl(coupledDiagramRef.current); } catch (e) { console.warn('Coupled diagram capture failed:', e); }
       }
       if (slumpDiagramRef.current) {
         try { slumpDiagramImage = await captureSvgAsDataUrl(slumpDiagramRef.current); } catch (e) { console.warn('Slump diagram capture failed:', e); }
@@ -585,7 +591,7 @@ export default function CementPlug() {
         wcRatio, slurryYield, additives, spacerAdditives,
         viscousPadAdditives: useViscousPad ? viscousPadAdditives : undefined,
         trajPoints: inputsAtCalc.well.trajectory, wocTimeHours,
-        visualizationImage: vizImage, slumpDiagramImage, placementSchemeImage, pressureChartImage: chartImage,
+        visualizationImage: vizImage, coupledDiagramImage, slumpDiagramImage, placementSchemeImage, pressureChartImage: chartImage,
       };
       try { sessionStorage.setItem("cement_plug_export_bundle_v1", JSON.stringify(exportData)); } catch {}
       await exportCementPlugToDocx(exportData);
@@ -1861,6 +1867,7 @@ export default function CementPlug() {
                   <div className="overflow-hidden rounded-md border" ref={vizRef}>
                     <PlugSurveySection results={results} inputs={inputsAtCalc} />
                   </div>
+                  <CoupledPlugSection key={JSON.stringify(inputsAtCalc)} results={results} inputs={inputsAtCalc} diagramRef={coupledDiagramRef} />
                   <PlugSlumpSection results={results} inputs={inputsAtCalc} diagramRef={slumpDiagramRef} />
                   <details className="rounded-md border p-2 text-xs">
                     <summary className="cursor-pointer font-medium">Схемы балансировки и промывки</summary>

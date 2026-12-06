@@ -138,6 +138,15 @@ export function gelAt(f: ExchangeFluid, tMin: number): number {
   return f.isCement ? g10 + rate * (tMin - 10) : g10;
 }
 
+/** Existing gel-growth approximation used by post-placement calculations. */
+export function exchangeGelAt(fluid: ExchangeFluid, t: number, kin?: ExchangeInput["cementKinetics"]) {
+  if (!fluid.isCement || !kin || !(kin.t30Min > 0)) return gelAt(fluid, t);
+  const { g10 } = gelOf(fluid);
+  const early = gelAt({ ...fluid, isCement: false }, t);
+  const bc = consistencyAt(kin.ageAtStopMin + t, kin.t30Min, Math.max(kin.t50Min, kin.t30Min * 1.05));
+  return Math.max(early, g10 * Math.pow(Math.max(bc, 5) / 30, 2.5));
+}
+
 function analyseInterface(upper: ExchangeFluid, lower: ExchangeFluid, R: number, zenithDeg: number, columnLengthM: number, kField: number, kin?: ExchangeInput["cementKinetics"]): ExchangeInterface {
   const dRho = (upper.density - lower.density) * 1000;
   const YcExp = yieldNumberCriticalExp(zenithDeg);
@@ -148,16 +157,7 @@ function analyseInterface(upper: ExchangeFluid, lower: ExchangeFluid, R: number,
     return { ...base, ...none, Y0: Infinity, tauRequiredExpPa: 0, tauRequiredTheoryPa: 0, arrestMin: 0, verdict: "no-buoyancy", gelEstimated };
   }
   const buoy = dRho * G * R; // Па
-  // Структура цемента: СНС 10 с → 10 мин, далее рост по мере загустевания (Вс) при температуре моста
-  const cementGel = (f: ExchangeFluid, t: number) => {
-    if (!kin || !(kin.t30Min > 0)) return gelAt(f, t);
-    const { g10 } = gelOf(f);
-    const early = gelAt({ ...f, isCement: false }, t);
-    const bc = consistencyAt(kin.ageAtStopMin + t, kin.t30Min, Math.max(kin.t50Min, kin.t30Min * 1.05));
-    return Math.max(early, g10 * Math.pow(Math.max(bc, 5) / 30, 2.5));
-  };
-  const gelOfFluid = (f: ExchangeFluid, t: number) => (f.isCement ? cementGel(f, t) : gelAt(f, t));
-  const tau = (t: number) => Math.max(gelOfFluid(upper, t), gelOfFluid(lower, t));
+  const tau = (t: number) => Math.max(exchangeGelAt(upper, t, kin), exchangeGelAt(lower, t, kin));
   const Y0 = tau(0) / buoy;
   const tauReqExp = YcExp * buoy, tauReqTh = Y_C_THEORY * buoy;
   let arrestMin = 0;
