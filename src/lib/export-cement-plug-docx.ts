@@ -76,6 +76,7 @@ export interface CementPlugExportData {
   wocTimeHours: number;
   visualizationImage?: string;
   placementSchemeImage?: string;
+  slumpDiagramImage?: string;
   pressureChartImage?: string;
 }
 
@@ -479,6 +480,10 @@ export async function exportCementPlugToDocx(data: CementPlugExportData, options
     children.push(new Paragraph({ children: [new PageBreak()] }));
     children.push(heading("16. Продольное сечение"));
     children.push(imageFromDataUrl(data.visualizationImage, 580, 380));
+  }
+  if (data.slumpDiagramImage) {
+    children.push(textP('После растекания · сценарий', { bold: true }));
+    children.push(imageFromDataUrl(data.slumpDiagramImage, 580, 380));
   }
   if (data.placementSchemeImage) {
     children.push(textP('Схемы балансировки и промывки', { bold: true }));
