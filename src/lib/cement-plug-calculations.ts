@@ -159,6 +159,21 @@ function findPlacementHeight(targetVolM3: number, pipeEndMD: number, boreDiamMm:
   return (lo + hi) / 2;
 }
 
+function depthAtVolume(targetM3: number, topMD: number, bottomMD: number, boreDiamMm: number,
+  sections: PipeSection[], kind: 'annVol' | 'pipeVol' | 'combined'): number {
+  if (targetM3 <= 0 || bottomMD <= topMD) return bottomMD;
+  let lo = topMD;
+  let hi = bottomMD;
+  for (let i = 0; i < 50; i++) {
+    const mid = (lo + hi) / 2;
+    const volumes = volumeInInterval(mid, bottomMD, boreDiamMm, sections);
+    const volume = kind === 'combined' ? volumes.annVol + volumes.pipeVol : volumes[kind];
+    if (volume >= targetM3) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
 /** Get representative pipe areas at a specific depth */
 function getAreasAtDepth(md: number, boreDiamMm: number, sections: PipeSection[]): { annA: number; pipeA: number } {
   for (const s of sections) {
@@ -180,7 +195,7 @@ export interface PumpingStage {
 }
 
 /** Версия модели результатов: сохранённые результаты другой версии не показываются (пересчёт). */
-export const PLUG_MODEL_VERSION = 7;
+export const PLUG_MODEL_VERSION = 8;
 
 export interface PlugResults {
   modelVersion?: number;
@@ -201,6 +216,7 @@ export interface PlugResults {
 
   spacerBelowHeightAnnMD: number;
   spacerAboveHeightAnnMD: number;
+  spacerAboveVolumeAnnM3?: number;
 
   cementHeightPipeMD: number;
   cementHeightAnnMD: number;
@@ -356,12 +372,6 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
   const spacerBelowHeightAnn = padTotalArea > 0 ? effectiveSpacerBelowVol / padTotalArea : 0;
   const spacerBelowVolAnn = annA * spacerBelowHeightAnn;   // annular portion of pad
   const spacerBelowVolPipe = pipeA * spacerBelowHeightAnn;  // pipe portion of pad
-  // Upper spacer: total input volume is split between annulus and pipe at same height
-  const spacerAboveTotalArea = annA + pipeA; // both annulus and pipe share same height
-  const spacerAboveHeightAnn = spacerAboveTotalArea > 0 ? spacerVolumeAboveM3 / spacerAboveTotalArea : 0;
-  const spacerAboveVolAnn = annA * spacerAboveHeightAnn;  // annular portion
-  const spacerAboveVolPipe = pipeA * spacerAboveHeightAnn; // pipe portion
-
   // Цемент: проектный объём = сечение ствола × длина моста (после подъёма труб) + запас на загрязнение
   const cementVolDesign = boreArea * plugLenMD;
   const excessPct = Math.max(0, input.contaminationExcessPct ?? 0);
@@ -378,9 +388,13 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
 
   // Недопродавка: последний объём Vu (цемент) остаётся в трубах → в затрубье цемент ниже, в трубах выше
   const balancedVols = volumeInInterval(pipeEndMD - placementHeight, pipeEndMD, boreDiam, effectiveSections);
-  const underDispM3 = Math.min(Math.max(0, input.underDisplacementM3 ?? 0), balancedVols.annVol * 0.9);
-  const dHann = annA > 0 ? underDispM3 / annA : 0;
-  const dHpipe = pipeA > 0 ? underDispM3 / pipeA : 0;
+  const cementTopMD = Math.max(0, pipeEndMD - placementHeight);
+  const balancedSpacerTopPipeMD = depthAtVolume(spacerVolumeAboveM3, 0, cementTopMD, boreDiam, effectiveSections, 'combined');
+  const spacerSplit = volumeInInterval(balancedSpacerTopPipeMD, cementTopMD, boreDiam, effectiveSections);
+  const spacerAboveVolAnn = spacerSplit.annVol;
+  const spacerAbovePipeVol = spacerSplit.pipeVol;
+  const balancedDisplacement = volumeInInterval(0, balancedSpacerTopPipeMD, boreDiam, effectiveSections).pipeVol;
+  const underDispM3 = Math.min(Math.max(0, input.underDisplacementM3 ?? 0), balancedVols.annVol * 0.9, balancedDisplacement);
   const cementVolAnn = balancedVols.annVol - underDispM3;
   const cementVolPipe = balancedVols.pipeVol + underDispM3;
 
@@ -394,29 +408,20 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
     `После извлечения труб мост осядет до проектных ${plugLenMD} м. ` +
     `Sзатр = ${(annA * 1e4).toFixed(1)} см², Sтруб = ${(pipeA * 1e4).toFixed(1)} см².`;
 
-  // Spacer in pipe: same HEIGHT as annulus for balance
   const spacerBelowPipeHeight = spacerBelowHeightAnn;
-  const spacerAbovePipeHeight = spacerAboveHeightAnn;
 
-  // Cement top during placement (точное равновесие)
-  const cementTopMD = pipeEndMD - placementHeight;
-  const balancedSpacerTopPipeMD = cementTopMD - spacerAboveHeightAnn;
-  // Фактические кровли с учётом недопродавки
-  const annCementTopMD = cementTopMD + dHann;
-  const pipeCementTopMD = cementTopMD - dHpipe;
+  // Переводим перемещённые объёмы в глубины по вместимости каждой секции.
+  const annCementTopMD = depthAtVolume(cementVolAnn, cementTopMD, pipeEndMD, boreDiam, effectiveSections, 'annVol');
+  const pipeCementTopMD = depthAtVolume(cementVolPipe, 0, pipeEndMD, boreDiam, effectiveSections, 'pipeVol');
+  const spacerAboveTopMD = depthAtVolume(spacerAboveVolAnn, 0, annCementTopMD, boreDiam, effectiveSections, 'annVol');
+  const spacerAboveTopPipeMD = depthAtVolume(spacerAbovePipeVol, 0, pipeCementTopMD, boreDiam, effectiveSections, 'pipeVol');
+  const spacerAboveHeightAnn = annCementTopMD - spacerAboveTopMD;
+  const spacerAbovePipeHeight = pipeCementTopMD - spacerAboveTopPipeMD;
   cementHeightAnnMD = pipeEndMD - annCementTopMD;
   cementHeightPipeMD = pipeEndMD - pipeCementTopMD;
-  const spacerAboveTopPipeMD = pipeCementTopMD - spacerAbovePipeHeight;
-
-  // Объём продавки: трубное пространство от устья до кровли буфера при равновесии, минус недопродавка
-  const dispVols = volumeInInterval(0, Math.max(0, balancedSpacerTopPipeMD), boreDiam, effectiveSections);
-  const displacementVolume = Math.max(0, dispVols.pipeVol - underDispM3);
-
-  // Spacer above pipe volume: use pre-calculated split (not volumeInInterval)
-  const spacerAbovePipeVol = spacerAboveVolPipe;
+  const displacementVolume = balancedDisplacement - underDispM3;
 
   // ── Статика на уровне конца труб: затрубье и трубы считаются по СВОИМ столбам ──
-  const spacerAboveTopMD = annCementTopMD - spacerAboveHeightAnn;
   const spacerBelowBottomMD = plug.bottomMD + spacerBelowHeightAnn;
   const tvdAt = (md: number) => interpolateTVD(Math.min(well.wellDepthMD, Math.max(0, md)), traj);
   const cementTopTVD = tvdAt(annCementTopMD);
@@ -441,6 +446,9 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
   const uTubeVolumeM3 = uTubeLevelDropM * surfPipeA;
   const recommendedUnderDisplacementM3 = Math.min(0.5, Math.max(0.1, Math.round(surfPipeA * 50 * 20) / 20));
   const balanceNotes: string[] = [];
+  if (spacerVolumeAboveM3 - spacerAboveVolAnn - spacerAbovePipeVol > .001) {
+    balanceNotes.push('Запрошенный верхний буфер превышает доступный объём над цементом до устья.');
+  }
   let isBalanced = true;
   if (imbalanceMPa < -0.02) {
     isBalanced = false;
@@ -550,7 +558,7 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
   const effectiveSpacerBelowM3 = useViscousPad ? spacerVolumeBelowM3 : 0;
   const pumpTimeSpacerBelowMin = volToMin(effectiveSpacerBelowM3, pumpRateSpacerLs);
   const pumpTimeCementMin = volToMin(cementVolTotal, pumpRateCementLs);
-  const pumpTimeSpacerAboveMin = volToMin(spacerVolumeAboveM3, pumpRateSpacerLs); // total = ann + pipe
+  const pumpTimeSpacerAboveMin = volToMin(spacerAboveVolAnn + spacerAbovePipeVol, pumpRateSpacerLs);
   const pumpTimeDisplacementMin = volToMin(displacementVolume, pumpRateDisplacementLs);
   const tripTimeMin = tripTimeSec / 60;
   const washTimeMin = volToMin(washVolumeM3, pumpRateWashLs);
@@ -738,7 +746,7 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
       `8. Закачка тампонажного раствора (${cementVolTotal.toFixed(3)} м³, ρ=${cement.density} г/см³). Q=${pumpRateCementLs} л/с, t=${pumpTimeCementMin.toFixed(1)} мин.`,
       `   Высота цемента в затрубье: ${cementHeightAnnMD.toFixed(1)} м, в трубах: ${cementHeightPipeMD.toFixed(1)} м.`,
       `   ${heightDifferenceExplanation}`,
-      spacerAboveVolPipe > 0 ? `9. Закачка верхнего буфера в трубное пространство (${spacerAboveVolPipe.toFixed(3)} м³). Q=${pumpRateSpacerLs} л/с, t=${volToMin(spacerAboveVolPipe, pumpRateSpacerLs).toFixed(1)} мин.` : null,
+      spacerAbovePipeVol > 0 ? `9. Закачка верхнего буфера в трубное пространство (${spacerAbovePipeVol.toFixed(3)} м³). Q=${pumpRateSpacerLs} л/с, t=${volToMin(spacerAbovePipeVol, pumpRateSpacerLs).toFixed(1)} мин.` : null,
       `10. Продавка жидкостью скважины (${displacementVolume.toFixed(3)} м³${underDispM3 > 0 ? `, недопродавка ${underDispM3.toFixed(2)} м³` : ""}). Q=${pumpRateDisplacementLs} л/с, t=${pumpTimeDisplacementMin.toFixed(1)} мин.`,
       `11. Подъём инструмента без вращения на ${pullOutAbovePlugM} м выше кровли (до ${pullOutDepthMD} м MD).`,
       `    Скорость подъёма: ${effectiveTripSpeed.toFixed(2)} м/с. Время подъёма: ${tripTimeMin.toFixed(1)} мин.`,
@@ -758,7 +766,7 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
       `3. Закачка тампонажного раствора (${cementVolTotal.toFixed(3)} м³, ρ=${cement.density} г/см³). Q=${pumpRateCementLs} л/с, t=${pumpTimeCementMin.toFixed(1)} мин.`,
       `   Высота цемента в затрубье: ${cementHeightAnnMD.toFixed(1)} м, в трубах: ${cementHeightPipeMD.toFixed(1)} м.`,
       `   ${heightDifferenceExplanation}`,
-      spacerAboveVolPipe > 0 ? `4. Закачка верхнего буфера в трубное пространство (${spacerAboveVolPipe.toFixed(3)} м³). Q=${pumpRateSpacerLs} л/с, t=${volToMin(spacerAboveVolPipe, pumpRateSpacerLs).toFixed(1)} мин.` : null,
+      spacerAbovePipeVol > 0 ? `4. Закачка верхнего буфера в трубное пространство (${spacerAbovePipeVol.toFixed(3)} м³). Q=${pumpRateSpacerLs} л/с, t=${volToMin(spacerAbovePipeVol, pumpRateSpacerLs).toFixed(1)} мин.` : null,
       `5. Продавка жидкостью скважины (${displacementVolume.toFixed(3)} м³${underDispM3 > 0 ? `, недопродавка ${underDispM3.toFixed(2)} м³` : ""}). Q=${pumpRateDisplacementLs} л/с, t=${pumpTimeDisplacementMin.toFixed(1)} мин.`,
       `6. Подъём инструмента без вращения на ${pullOutAbovePlugM} м выше кровли (до ${pullOutDepthMD} м MD).`,
       `   Скорость подъёма: ${effectiveTripSpeed.toFixed(2)} м/с. Время подъёма: ${tripTimeMin.toFixed(1)} мин.`,
@@ -902,6 +910,7 @@ export function calculateBalancedPlug(input: PlugInputs): PlugResults {
     spacerVolumeAbove: Math.round(spacerVolumeAboveM3 * 1000) / 1000,
     spacerBelowHeightAnnMD: Math.round(spacerBelowHeightAnn * 100) / 100,
     spacerAboveHeightAnnMD: Math.round(spacerAboveHeightAnn * 100) / 100,
+    spacerAboveVolumeAnnM3: spacerAboveVolAnn,
     cementHeightPipeMD: Math.round(cementHeightPipeMD * 100) / 100,
     cementHeightAnnMD: Math.round(cementHeightAnnMD * 100) / 100,
     heightDifferenceExplanation,

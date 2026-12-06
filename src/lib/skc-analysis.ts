@@ -169,8 +169,8 @@ export function analyzeSkc(inp: SkcAnalysisInput): SkcAnalysis {
   runs((a) => a.v > calWindowEnd && a.pFact - a.pModel < -Math.max(1, 0.15 * a.pModel), 1.5).forEach((r) => {
     const d = r.pts.reduce((t, a) => t + (a.pFact - a.pModel), 0) / r.pts.length;
     events.push({
-      level: "critical", title: "Давление ниже расчётного — возможное поглощение",
-      detail: `${r.from.toFixed(1)}–${r.to.toFixed(1)} м³: в среднем на ${Math.abs(d).toFixed(1)} МПа ниже модели при фактическом расходе.${worstZone ? ` Наиболее вероятное место — «${worstZone.name}» (минимальный расчётный запас ${worstZone.marginMPa.toFixed(2)} МПа).` : ""} Проверить выход раствора на устье, уровень в ёмкостях.`,
+      level: "critical", title: "Давление ниже расчётного — проверить возможное поглощение",
+      detail: `${r.from.toFixed(1)}–${r.to.toFixed(1)} м³: в среднем на ${Math.abs(d).toFixed(1)} МПа ниже модели при фактическом расходе.${worstZone ? ` Минимальный запас давления в интервале — «${worstZone.name}» (минимальный расчётный запас ${worstZone.marginMPa.toFixed(2)} МПа).` : ""} Проверить выход раствора на устье, уровень в ёмкостях.`,
       fromV: r.from, toV: r.to,
     });
   });

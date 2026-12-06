@@ -5,7 +5,7 @@
  */
 import * as XLSX from "xlsx";
 
-export type SkcField = "time" | "pressure" | "rate" | "density" | "volume";
+export type SkcField = "time" | "pressure" | "rate" | "density" | "volume" | "returnRate" | "returnDensity";
 export type PressureUnit = "МПа" | "атм" | "кгс/см²" | "бар" | "psi";
 export type RateUnit = "л/с" | "м³/мин" | "м³/ч" | "bbl/мин";
 export type DensityUnit = "г/см³" | "кг/м³" | "ppg";
@@ -14,7 +14,7 @@ export type TimeUnit = "чч:мм:сс" | "с" | "мин" | "дата-время
 
 export interface SkcMapping {
   columns: Partial<Record<SkcField, number>>;
-  units: { pressure: PressureUnit; rate: RateUnit; density: DensityUnit; volume: VolumeUnit; time: TimeUnit };
+  units: { pressure: PressureUnit; rate: RateUnit; density: DensityUnit; volume: VolumeUnit; time: TimeUnit; returnRate?: RateUnit; returnDensity?: DensityUnit };
 }
 
 export interface SkcRaw { headers: string[]; rows: string[][]; headerRow: number }
@@ -30,6 +30,8 @@ export interface SkcPoint {
   rho: number;
   /** накопленный объём, м³ */
   v: number;
+  qOut?: number;
+  rhoOut?: number;
 }
 
 export interface SkcSeries { points: SkcPoint[]; volumeSource: "запись" | "интеграл расхода"; warnings: string[] }
@@ -66,12 +68,19 @@ function pickHeader(cells: string[][]): SkcRaw {
   if (first < 0) first = 0;
   const headerRow = Math.max(0, first - 1);
   const headers = first > 0 ? cells[headerRow] : cells[0].map((_, i) => `Колонка ${i + 1}`);
-  const width = Math.max(...cells.slice(first).map((r) => r.length), headers.length);
+  const width = cells.reduce((max, row) => Math.max(max, row.length), headers.length);
   return {
     headers: Array.from({ length: width }, (_, i) => headers[i] || `Колонка ${i + 1}`),
     rows: cells.slice(first).filter(dataLike),
     headerRow,
   };
+}
+
+function rateUnitFromHeader(header: string): RateUnit {
+  if (/[мm][3³]\s*\/\s*(мин|min)/.test(header)) return "м³/мин";
+  if (/[мm][3³]\s*\/\s*(ч|h)/.test(header)) return "м³/ч";
+  if (/bpm|bbl/.test(header)) return "bbl/мин";
+  return "л/с";
 }
 
 /** Угадываем назначение колонок по заголовкам и значениям. */
@@ -80,13 +89,24 @@ export function guessMapping(raw: SkcRaw): SkcMapping {
   const units: SkcMapping["units"] = { pressure: "МПа", rate: "л/с", density: "г/см³", volume: "м³", time: "чч:мм:сс" };
   raw.headers.forEach((h, i) => {
     const n = norm(h);
-    if (cols.time === undefined && /(врем|time|дата|date|час)/.test(n)) cols.time = i;
+    const outgoing = /возврат|излив|на выходе|обратн|return|q[ _-]*out|outflow|rho[ _-]*out|density[ _-]*out|rate[ _-]*out/.test(n);
+    if (outgoing && /плотн|density|dens|rho|ρ|кг\/м|г\/см|ppg/.test(n)) {
+      if (cols.returnDensity === undefined) {
+        cols.returnDensity = i;
+        units.returnDensity = /кг\/м|kg\/m/.test(n) ? "кг/м³" : /ppg/.test(n) ? "ppg" : "г/см³";
+      }
+    } else if (outgoing) {
+      if (cols.returnRate === undefined && /расход|излив|rate|flow|q[ _-]*out/.test(n)) {
+        cols.returnRate = i;
+        units.returnRate = rateUnitFromHeader(n);
+      }
+    } else if (cols.time === undefined && /(врем|time|дата|date|час)/.test(n)) cols.time = i;
     else if (cols.pressure === undefined && /(давлен|pressure|^p\b|p,|\bp\s*\(|мпа|атм|кгс|psi|бар)/.test(n)) {
       cols.pressure = i;
       if (/атм/.test(n)) units.pressure = "атм"; else if (/кгс/.test(n)) units.pressure = "кгс/см²"; else if (/psi/.test(n)) units.pressure = "psi"; else if (/бар|bar/.test(n)) units.pressure = "бар";
     } else if (cols.rate === undefined && /(расход|подач|rate|flow|^q\b|q,|л\/с|м3\/мин|м³\/мин|bpm)/.test(n)) {
       cols.rate = i;
-      if (/м[3³]\/мин/.test(n)) units.rate = "м³/мин"; else if (/м[3³]\/ч/.test(n)) units.rate = "м³/ч"; else if (/bpm|bbl/.test(n)) units.rate = "bbl/мин";
+      units.rate = rateUnitFromHeader(n);
     } else if (cols.density === undefined && /(плотн|density|dens|\bro\b|ρ|кг\/м|г\/см|ppg)/.test(n)) {
       cols.density = i;
       if (/кг\/м/.test(n)) units.density = "кг/м³"; else if (/ppg/.test(n)) units.density = "ppg";
@@ -153,7 +173,9 @@ export function toSeries(raw: SkcRaw, map: SkcMapping): SkcSeries {
     const q = c.rate !== undefined ? num(r[c.rate]) * Q_TO_LPS[u.rate] : NaN;
     const rho = c.density !== undefined ? num(r[c.density]) * RHO_TO_G[u.density] : NaN;
     const v = c.volume !== undefined ? num(r[c.volume]) * V_TO_M3[u.volume] : NaN;
-    pts.push({ t: t - t0, p, q: Number.isFinite(q) ? Math.max(0, q) : NaN, rho, v });
+    const qOut = c.returnRate !== undefined ? num(r[c.returnRate]) * Q_TO_LPS[u.returnRate ?? "л/с"] : undefined;
+    const rhoOut = c.returnDensity !== undefined ? num(r[c.returnDensity]) * RHO_TO_G[u.returnDensity ?? "г/см³"] : undefined;
+    pts.push({ qOut, rhoOut, t: t - t0, p, q: Number.isFinite(q) ? Math.max(0, q) : NaN, rho, v });
   });
   pts.sort((a, b) => a.t - b.t);
   let volumeSource: SkcSeries["volumeSource"] = "запись";
@@ -181,7 +203,7 @@ export function toSeries(raw: SkcRaw, map: SkcMapping): SkcSeries {
     }
   }
   if (pts.length < 10) warnings.push("Слишком мало точек в записи.");
-  return { points: pts.filter((x) => Number.isFinite(x.p) || Number.isFinite(x.q)), volumeSource, warnings };
+  return { points: pts.filter((x) => Number.isFinite(x.p) || Number.isFinite(x.q) || Number.isFinite(x.qOut) || Number.isFinite(x.rhoOut)), volumeSource, warnings };
 }
 
 export async function readSkcFile(file: File): Promise<SkcRaw> {

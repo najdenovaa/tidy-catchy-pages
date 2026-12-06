@@ -1,3 +1,5 @@
+import JobSignatureSection from "./JobSignatureSection";
+import type { CementingSnapshot } from "@/lib/cementing-normalizers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Card } from "@/components/ui/card";
@@ -5,13 +7,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CartesianGrid, Legend, Line, LineChart, Tooltip, XAxis, YAxis, ReferenceArea } from "recharts";
 import { Upload, FileDown, Eye, EyeOff, FlaskConical } from "lucide-react";
-import { readSkcFile, parseText, guessMapping, toSeries, type SkcRaw, type SkcMapping, type SkcField } from "@/lib/skc-import";
+import { readSkcFile, parseText, guessMapping, toSeries, type SkcPoint, type SkcRaw, type SkcMapping, type SkcField } from "@/lib/skc-import";
 import { analyzeSkc, syntheticSkcCsv, type SkcAnalysis, type EventLevel } from "@/lib/skc-analysis";
 import { exportSkcReportDocx } from "@/lib/skc-report-docx";
 import { useMeasuredWidth } from "@/hooks/use-measured-width";
 import type { WellData, SlurryInput, BufferFluid, DrillingFluid, DisplacementFluid, PressureProfileResult, VolumeResults } from "@/lib/cementing-calculations";
 
 interface Props {
+  snapshot: CementingSnapshot;
   wellData: WellData;
   slurries: SlurryInput[];
   buffers: BufferFluid[];
@@ -22,7 +25,8 @@ interface Props {
   onApplyCalibration: (patch: { frictionCalibration: number; cavernCoeff?: number }) => void;
 }
 
-const FIELD_LABEL: Record<SkcField, string> = { time: "Время", pressure: "Давление", rate: "Расход", density: "Плотность", volume: "Объём" };
+const NO_POINTS: SkcPoint[] = [];
+const FIELD_LABEL: Record<SkcField, string> = { time: "Время", pressure: "Давление", rate: "Расход закачки", density: "Плотность закачки", volume: "Объём закачки", returnRate: "Расход возврата", returnDensity: "Плотность возврата" };
 const LVL: Record<EventLevel, { cls: string; icon: string }> = {
   critical: { cls: "border-red-300 bg-red-50 text-red-800 dark:bg-red-950/30 dark:text-red-300", icon: "🔴" },
   warning: { cls: "border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:text-amber-300", icon: "⚠" },
@@ -122,7 +126,10 @@ export default function SkcControlSection(props: Props) {
               {(Object.keys(FIELD_LABEL) as SkcField[]).map((fld) => (
                 <label key={fld} className="space-y-1">
                   <div className="text-muted-foreground">{FIELD_LABEL[fld]}</div>
-                  <select value={map.columns[fld] ?? -1} onChange={(e) => { const v = Number(e.target.value); setMap({ ...map, columns: { ...map.columns, [fld]: v < 0 ? undefined : v } }); }}
+                  <select value={map.columns[fld] ?? -1} onChange={(e) => { const v = Number(e.target.value); const columns = { ...map.columns };
+                    if (v >= 0) for (const other of Object.keys(columns) as SkcField[]) if (columns[other] === v) delete columns[other];
+                    columns[fld] = v < 0 ? undefined : v;
+                    setMap({ ...map, columns }); }}
                     className="h-8 w-full rounded border border-border bg-background px-1">
                     <option value={-1}>— нет —</option>
                     {raw.headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
@@ -136,6 +143,11 @@ export default function SkcControlSection(props: Props) {
               <UnitSel label="Расход" value={map.units.rate} opts={["л/с", "м³/мин", "м³/ч", "bbl/мин"]} onChange={(v) => setMap({ ...map, units: { ...map.units, rate: v as SkcMapping["units"]["rate"] } })} />
               <UnitSel label="Плотность" value={map.units.density} opts={["г/см³", "кг/м³", "ppg"]} onChange={(v) => setMap({ ...map, units: { ...map.units, density: v as SkcMapping["units"]["density"] } })} />
               <UnitSel label="Объём" value={map.units.volume} opts={["м³", "л", "bbl"]} onChange={(v) => setMap({ ...map, units: { ...map.units, volume: v as SkcMapping["units"]["volume"] } })} />
+              <UnitSel label="Расход возврата" value={map.units.returnRate ?? "л/с"} opts={["л/с", "м³/мин", "м³/ч", "bbl/мин"]}
+                onChange={v => setMap({ ...map, units: { ...map.units, returnRate: v as SkcMapping["units"]["rate"] } })} />
+              <UnitSel label="Плотность возврата" value={map.units.returnDensity ?? "г/см³"} opts={["г/см³", "кг/м³", "ppg"]}
+                onChange={v => setMap({ ...map, units: { ...map.units, returnDensity: v as SkcMapping["units"]["density"] } })} />
+
             </div>
             <div className="overflow-x-auto">
               <table className="text-[11px]">
@@ -149,6 +161,8 @@ export default function SkcControlSection(props: Props) {
         )}
       </Card>
 
+      <JobSignatureSection plan={props.plan} series={series?.points ?? NO_POINTS} hasTime={map?.columns.time !== undefined}
+        snapshot={props.snapshot} well={props.wellData} />
       {analysis && <AnalysisView a={analysis} {...props} offsetManual={offsetManual} setOffsetManual={setOffsetManual} fileName={fileName} />}
     </div>
   );

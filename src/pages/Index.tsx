@@ -797,6 +797,7 @@ export default function Index() {
             <div data-tab-content="skc">
               {calcSnapshot && pressureResult && volumes ? (
                 <SkcControlSection
+                  snapshot={calcSnapshot}
                   wellData={snapWellData ?? calcSnapshot.wellData}
                   slurries={calcSnapshot.slurries}
                   buffers={calcSnapshot.buffers}
