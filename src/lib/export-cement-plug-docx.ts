@@ -75,6 +75,7 @@ export interface CementPlugExportData {
   trajPoints: TrajectoryPoint[];
   wocTimeHours: number;
   visualizationImage?: string;
+  placementSchemeImage?: string;
   pressureChartImage?: string;
 }
 
@@ -479,6 +480,11 @@ export async function exportCementPlugToDocx(data: CementPlugExportData, options
     children.push(heading("16. Продольное сечение"));
     children.push(imageFromDataUrl(data.visualizationImage, 580, 380));
   }
+  if (data.placementSchemeImage) {
+    children.push(textP('Схемы балансировки и промывки', { bold: true }));
+    children.push(imageFromDataUrl(data.placementSchemeImage, 580, 380));
+  }
+
 
   const doc = new Document({
     sections: [{

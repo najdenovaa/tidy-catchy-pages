@@ -22,6 +22,7 @@ import { Switch } from "@/components/ui/switch";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import deallsoftLogo from "@/assets/deallsoft-logo.png";
 import CementPlugVisualization from "@/components/CementPlugVisualization";
+import PlugSurveySection from "@/components/PlugSurveySection";
 import CementPlugPressureChart from "@/components/CementPlugPressureChart";
 import CementPlugAnimation from "@/components/CementPlugAnimation";
 import Plug3D from "@/components/plug3d/Plug3D";
@@ -146,6 +147,7 @@ export default function CementPlug() {
   const saved = useMemo(() => loadSession(), []);
   const rirHandle=useRef<RirModuleHandle|null>(null);
   const vizRef = useRef<HTMLDivElement>(null);
+  const placementSchemeRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
 
   /* ── Dashboard integration ── */
@@ -562,18 +564,22 @@ export default function CementPlug() {
       toast.info("Формирование документа...");
       let vizImage: string | undefined;
       let chartImage: string | undefined;
+      let placementSchemeImage: string | undefined;
       if (vizRef.current) {
         try { vizImage = await captureSvgAsDataUrl(vizRef.current); } catch (e) { console.warn('Viz capture failed:', e); }
+      }
+      if (placementSchemeRef.current) {
+        try { placementSchemeImage = await captureSvgAsDataUrl(placementSchemeRef.current); } catch (e) { console.warn('Placement scheme capture failed:', e); }
       }
       if (chartRef.current) {
         try { chartImage = await captureElementAsDataUrl(chartRef.current); } catch {}
       }
       const exportData: CementPlugExportData = {
-        inputs: buildInputs(), results, fracGradient,
+        inputs: inputsAtCalc, results, fracGradient,
         wcRatio, slurryYield, additives, spacerAdditives,
         viscousPadAdditives: useViscousPad ? viscousPadAdditives : undefined,
-        trajPoints, wocTimeHours,
-        visualizationImage: vizImage, pressureChartImage: chartImage,
+        trajPoints: inputsAtCalc.well.trajectory, wocTimeHours,
+        visualizationImage: vizImage, placementSchemeImage, pressureChartImage: chartImage,
       };
       try { sessionStorage.setItem("cement_plug_export_bundle_v1", JSON.stringify(exportData)); } catch {}
       await exportCementPlugToDocx(exportData);
@@ -1845,8 +1851,14 @@ export default function CementPlug() {
                 <CardHeader className="py-3 px-4">
                   <CardTitle className="text-sm">🖼️ Продольное сечение</CardTitle>
                 </CardHeader>
-                <CardContent className="pt-0 flex justify-center" ref={vizRef}>
-                  <CementPlugVisualization results={results} inputs={buildInputs()} />
+                <CardContent className="space-y-3 pt-0">
+                  <div className="overflow-hidden rounded-md border" ref={vizRef}>
+                    <PlugSurveySection results={results} inputs={inputsAtCalc} />
+                  </div>
+                  <details className="rounded-md border p-2 text-xs">
+                    <summary className="cursor-pointer font-medium">Схемы балансировки и промывки</summary>
+                    <div ref={placementSchemeRef}><CementPlugVisualization results={results} inputs={inputsAtCalc} /></div>
+                  </details>
                 </CardContent>
               </Card>
             </div>
