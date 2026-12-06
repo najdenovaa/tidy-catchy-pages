@@ -191,6 +191,7 @@ export async function exportCementPlugToDocx(data: CementPlugExportData, options
   const waterMass = dryMass * wcRatio;
   const recipeRows = [
     new TableRow({ children: [hCell("Параметр", 60), hCell("Значение", 40)] }),
+    ...(inputs.cement.materialGrade ? [kvRow("Марка цемента", inputs.cement.materialGrade)] : []),
     kvRow("В/Ц", fmt(wcRatio, 2)),
     kvRow("Выход раствора", `${fmt(slurryYield, 2)} м³/т`),
     kvRow("Сухой цемент", `${fmt(dryMass * 1000, 0)} кг`),

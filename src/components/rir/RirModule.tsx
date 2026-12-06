@@ -1,3 +1,6 @@
+import SpecialOperationPlanning from "@/components/SpecialOperationPlanning";
+import { rirOperation } from "@/lib/special-operation-planning";
+import WellSurveyImport from "@/components/WellSurveyImport";
 import { useLiveCalculationArchive } from '@/hooks/use-calculation-archive';
 import { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -220,7 +223,7 @@ function RirLegacyModule({
     () => ({
       ...inp,
       trajectory:
-        trajectory && trajectory.length > 1 ? trajectory : inp.trajectory,
+        inp.ownSurvey ? inp.trajectory ?? [] : trajectory && trajectory.length > 1 ? trajectory : inp.trajectory ?? [],
     }),
     [inp, trajectory],
   );
@@ -280,6 +283,7 @@ function RirLegacyModule({
   const plan = useMemo(() => planRir(full, res), [full, res]);
   const comp = plan.comp,
     sim = plan.sim;
+  const operation = useMemo(() => rirOperation(full, res, sim, comp), [full, res, sim, comp]);
   const [cursorIndex, setCursorIndex] = useState(0);
   const workProgram = useMemo(() => {
     if (sim.blocked)
@@ -453,6 +457,8 @@ function RirLegacyModule({
       className="space-y-3 min-w-0 max-w-full [&>*]:min-w-0 [&_.recharts-wrapper]:max-w-full"
       data-testid="rir-module"
     >
+      <WellSurveyImport kind="trajectory" wellData={{ wellDepthMD: full.wellDepthMD, trajectory: full.trajectory ?? [] }}
+        onApplyTrajectory={({ trajectory }) => up({ trajectory, ownSurvey: true })} />
       {/* ═══ Исходные данные ═══ */}
       <div className="grid gap-3 lg:grid-cols-2">
         <Card className="min-w-0 max-w-full">
@@ -1294,6 +1300,8 @@ function RirLegacyModule({
           </ol>
         </CardContent>
       </Card>
+      <SpecialOperationPlanning title={technology === "spot" ? "РИР без пакера" : "РИР с пакером или ретейнером"}
+        scope={`rir-${technology}`} operation={operation} />
     </div>
   );
 }
@@ -1330,6 +1338,7 @@ export default function RirModule({
   };
   return (
     <div className="space-y-4">
+
       <div className="rounded-xl border border-border bg-card p-3 space-y-2">
         <p className="text-sm font-semibold">
           Технология ремонтно-изоляционных работ

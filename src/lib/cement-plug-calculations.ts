@@ -62,6 +62,7 @@ export function plugTemperatures(well: PlugWellData, plug: PlugInterval): PlugTe
 
 export interface PlugFluid {
   name: string;
+  materialGrade?: string;
   density: number;
   rheology: Rheology;
   /** Static gel strength at 10 seconds, Pa */

@@ -1,3 +1,8 @@
+import { BASE_CEMENTS } from "@/lib/cement-recipe-designer";
+import { CementProductPicker } from "@/components/CementProductPicker";
+import SpecialOperationPlanning from "@/components/SpecialOperationPlanning";
+import { bridgeOperation, type RecipeAdditive } from "@/lib/special-operation-planning";
+import { simulatePlugPressures } from "@/lib/cement-plug-pressure-sim";
 import { loadCalculation, recordCalculation } from '@/lib/calculation-archive';
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -32,7 +37,7 @@ import { captureElementAsDataUrl } from "@/lib/capture-image";
 import { exportCementPlugToDocx, type CementPlugExportData } from "@/lib/export-cement-plug-docx";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
+import WellSurveyImport from "@/components/WellSurveyImport";
 import TermsFooter from "@/components/TermsFooter";
 import PlugRecipeCard from "@/components/PlugRecipeCard";
 import RirModule, {type RirArchiveState, type RirModuleHandle} from "@/components/rir/RirModule";
@@ -90,8 +95,8 @@ interface SessionState {
   lastResults: PlugResults | null;
   wcRatio: number;
   slurryYield: number;
-  additives: { name: string; percent: number }[];
-  spacerAdditives: { name: string; percent: number }[];
+  additives: RecipeAdditive[];
+  spacerAdditives: RecipeAdditive[];
   pumpRateCement: number;
   pumpRateSpacer: number;
   pumpRateDisplacement: number;
@@ -100,7 +105,7 @@ interface SessionState {
   pipeSections: PipeSection[];
   useViscousPad: boolean;
   viscousPadFluid?: PlugFluid;
-  viscousPadAdditives?: { name: string; percent: number }[];
+  viscousPadAdditives?: RecipeAdditive[];
   padPullUpAbove?: number;
   placementMode?: PlacementMode;
   underDisplacement?: number;
@@ -176,8 +181,8 @@ export default function CementPlug() {
   });
   const [wcRatio, setWcRatio] = useState(saved.wcRatio ?? 0.44);
   const [slurryYield, setSlurryYield] = useState(saved.slurryYield ?? 0.63);
-  const [additives, setAdditives] = useState<{ name: string; percent: number }[]>(saved.additives || []);
-  const [spacerAdditives, setSpacerAdditives] = useState<{ name: string; percent: number }[]>(saved.spacerAdditives || []);
+  const [additives, setAdditives] = useState<RecipeAdditive[]>(saved.additives || []);
+  const [spacerAdditives, setSpacerAdditives] = useState<RecipeAdditive[]>(saved.spacerAdditives || []);
   const [pumpRateCement, setPumpRateCement] = useState(saved.pumpRateCement ?? 3);
   const [pumpRateSpacer, setPumpRateSpacer] = useState(saved.pumpRateSpacer ?? 5);
   const [pumpRateDisplacement, setPumpRateDisplacement] = useState(saved.pumpRateDisplacement ?? 8);
@@ -186,7 +191,7 @@ export default function CementPlug() {
   const [pipeSections, setPipeSections] = useState<PipeSection[]>(saved.pipeSections || []);
   const [useViscousPad, setUseViscousPad] = useState(saved.useViscousPad ?? false);
   const [viscousPadFluid, setViscousPadFluid] = useState<PlugFluid>(saved.viscousPadFluid || { name: "Вязкая пачка", density: 1.15, rheology: { pv: 30, yp: 15 }, gel10sec: 0, gel10min: 0 });
-  const [viscousPadAdditives, setViscousPadAdditives] = useState<{ name: string; percent: number }[]>(saved.viscousPadAdditives || []);
+  const [viscousPadAdditives, setViscousPadAdditives] = useState<RecipeAdditive[]>(saved.viscousPadAdditives || []);
   const [padPullUpAbove, setPadPullUpAbove] = useState(saved.padPullUpAbove ?? 5);
   const [restoredRir, setRestoredRir] = useState<RirArchiveState | null>(null);
   const [placementMode, setPlacementMode] = useState<PlacementMode>(saved.placementMode || 'openhole');
@@ -246,88 +251,6 @@ export default function CementPlug() {
     }
   };
 
-  const importExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const wb = XLSX.read(ev.target?.result, { type: "array" });
-        const getNum = (v: unknown): number | null => {
-          if (v === null || v === undefined || v === "") return null;
-          if (typeof v === "number") return Number.isFinite(v) ? v : null;
-          const n = Number(String(v).replace(/\s/g, "").replace(",", "."));
-          return Number.isFinite(n) ? n : null;
-        };
-        const norm = (v: unknown) => String(v ?? "").toLowerCase().replace(/[\s\n\r,.;:°()/\\-]+/g, " ").trim();
-        const isMd = (s: string) => /\bmd\b/.test(s) || s.includes("глубина") || s.includes("ствол") || s.includes("measured") || s.includes("depth");
-        const isZen = (s: string) => /\bzen/.test(s) || s.includes("зенит") || s.includes("inclination") || /\binc\b/.test(s) || s.includes("угол");
-        const isAz = (s: string) => /\baz/.test(s) || s.includes("азимут");
-        const isTvd = (s: string) => /\btvd\b/.test(s) || s.includes("верт") || s.includes("vertical");
-
-        let mapped: TrajectoryPoint[] = [];
-        for (const sheetName of wb.SheetNames) {
-          const ws = wb.Sheets[sheetName];
-          const grid = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "", blankrows: false });
-          if (!grid.length) continue;
-
-          let hdr = -1, mC = -1, zC = -1, aC = -1, tC = -1;
-          for (let r = 0; r < Math.min(grid.length, 20); r++) {
-            const row = grid[r] || [];
-            let m = -1, z = -1, a = -1, t = -1;
-            for (let c = 0; c < row.length; c++) {
-              const s = norm(row[c]);
-              if (!s) continue;
-              if (m < 0 && isMd(s) && !isTvd(s)) m = c;
-              else if (z < 0 && isZen(s)) z = c;
-              else if (a < 0 && isAz(s)) a = c;
-              else if (t < 0 && isTvd(s)) t = c;
-            }
-            if (m >= 0 && z >= 0 && a >= 0) { hdr = r; mC = m; zC = z; aC = a; tC = t; break; }
-          }
-
-          const candidate: TrajectoryPoint[] = [];
-          if (hdr >= 0) {
-            for (let r = hdr + 1; r < grid.length; r++) {
-              const row = grid[r] || [];
-              const md = getNum(row[mC]);
-              const zenith = getNum(row[zC]);
-              const azimuth = getNum(row[aC]);
-              if (md === null || zenith === null || azimuth === null) continue;
-              const tvd = tC >= 0 ? getNum(row[tC]) ?? 0 : 0;
-              candidate.push({ md, azimuth, zenith, tvd });
-            }
-          } else {
-            for (const row of grid) {
-              const r = row as unknown[];
-              const md = getNum(r[0]);
-              const zenith = getNum(r[1]);
-              const azimuth = getNum(r[2]);
-              if (md === null || zenith === null || azimuth === null) continue;
-              const tvd = getNum(r[3]) ?? 0;
-              candidate.push({ md, azimuth, zenith, tvd });
-            }
-          }
-          if (candidate.length >= 2) { mapped = candidate; break; }
-        }
-
-        if (mapped.length < 2) {
-          alert("Не удалось распознать данные. Используйте шаблон: колонки MD, Zenith, Azimuth. Минимум 2 строки данных.");
-          return;
-        }
-
-        const calc = calculateTVDFromSurvey(mapped.sort((a, b) => a.md - b.md));
-        setTrajPoints(calc);
-        setWell(w => ({ ...w, trajectory: calc }));
-      } catch (err) {
-        console.error("Trajectory upload error:", err);
-        alert("Не удалось прочитать Excel-файл");
-      }
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = "";
-  };
-
   /* ── Pipe sections helpers ── */
   const addPipeSection = () => setPipeSections(s => [...s, { fromMD: 0, toMD: 0, od: well.pipeOD || 89, id: well.pipeID || 75.9, name: `Секция ${s.length + 1}` }]);
   const updatePipeSection = (idx: number, key: keyof PipeSection, val: string) => {
@@ -376,11 +299,17 @@ export default function CementPlug() {
   // Входные данные, соответствующие последнему расчёту (для подбора рецептуры)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const inputsAtCalc = useMemo(() => buildInputs(), [results]);
+  const pressureSeries = useMemo(() => placementMode !== "rir" && results
+    ? simulatePlugPressures(inputsAtCalc, results, fracGradient) : [], [placementMode, inputsAtCalc, results, fracGradient]);
+  const needsRecalc = results && placementMode !== "rir" && JSON.stringify(inputsAtCalc) !== JSON.stringify(buildInputs());
+  const operation = useMemo(() => !needsRecalc && results && pressureSeries.length
+    ? bridgeOperation(inputsAtCalc, results, pressureSeries, { slurryYield, wcRatio, additives, spacerAdditives, padAdditives: viscousPadAdditives })
+    : null, [needsRecalc, inputsAtCalc, results, pressureSeries, slurryYield, wcRatio, additives, spacerAdditives, viscousPadAdditives]);
   const applyPlugDesign = (d: SlurryDesign) => {
     const r = d.predicted.rheo27;
-    setCement((c) => ({ ...c, rheology: { pv: Math.round(r.pv), yp: Math.round(r.ypPa * 10) / 10, fann: { ...r.fann } } }));
+    setCement((c) => ({ ...c, materialGrade: d.baseCementShort, rheology: { pv: Math.round(r.pv), yp: Math.round(r.ypPa * 10) / 10, fann: { ...r.fann } } }));
     setThickeningTime(Math.round(d.predicted.thickening50BcMin));
-    setAdditives(d.components.map((c) => ({ name: c.name, percent: Math.round(c.pctBwoc * 100) / 100 })));
+    setAdditives(d.components.map((c) => ({ name: c.name, percent: Math.round(c.pctBwoc * 100) / 100, pricingId: c.productId })));
     setWcRatio(Math.round(d.waterToBlend * 1000) / 1000);
     setSlurryYield(Math.round(d.yieldM3PerT * 1000) / 1000);
   };
@@ -880,6 +809,12 @@ export default function CementPlug() {
                       <p className="text-[10px] text-amber-400">⚠ Открытый ствол: эфф. диаметр = {effectiveBore.toFixed(1)} мм (Kкав = {well.cavernCoeff})</p>
                     )}
                     <Separator />
+                    <WellSurveyImport kind="trajectory" wellData={{ wellDepthMD: well.wellDepthMD, trajectory: trajPoints }}
+                      onApplyTrajectory={({ trajectory }) => {
+                        setTrajPoints(trajectory);
+                        setWell(w => ({ ...w, trajectory }));
+                        setResults(null);
+                      }} />
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-medium text-muted-foreground">Инклинометрия</p>
                       <div className="flex gap-1 items-center">
@@ -890,10 +825,6 @@ export default function CementPlug() {
                         >
                           📥 Шаблон
                         </a>
-                        <label className="text-[10px] text-primary hover:underline cursor-pointer">
-                          📥 Excel
-                          <input type="file" accept=".xlsx,.xls" className="hidden" onChange={importExcel} />
-                        </label>
                         <Button variant="ghost" size="sm" className="h-6 text-[10px] px-2" onClick={addTrajPoint}>+ точка</Button>
                         <Button variant="outline" size="sm" className="h-6 text-[10px] px-2" onClick={recalcTVD}>📐 TVD</Button>
                       </div>
@@ -1166,6 +1097,15 @@ export default function CementPlug() {
                       </div>
                       <Separator className="my-2" />
                       <p className="text-[10px] font-medium text-muted-foreground mb-1">Рецептура</p>
+                      <label className="my-2 block text-xs">Марка цемента для ведомости и сметы
+                        <select className="mt-1 block w-full rounded border border-border bg-background p-2 text-xs"
+                          value={cement.materialGrade ?? ""} onChange={event => {
+                            setCement(current => ({ ...current, materialGrade: event.target.value || undefined }));
+                          }}>
+                          <option value="">Использовать название раствора</option>
+                          {Object.values(BASE_CEMENTS).map(grade => <option key={grade.short} value={grade.short}>{grade.short}</option>)}
+                        </select>
+                      </label>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         <Field label="В/Ц" value={wcRatio} onChange={v => setWcRatio(num(v))} unit="" />
                         <Field label="Выход раствора" value={slurryYield} onChange={v => setSlurryYield(num(v))} unit="м³/т" />
@@ -1176,11 +1116,15 @@ export default function CementPlug() {
                           <Button variant="ghost" size="sm" className="h-5 text-[10px] px-1" onClick={() => setAdditives(a => [...a, { name: "Добавка", percent: 0 }])}>+ добавка</Button>
                         </div>
                         {additives.map((add, i) => (
-                          <div key={i} className="flex gap-1 items-center mb-1">
-                            <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...additives]; a[i] = { ...a[i], name: v }; setAdditives(a); }} />
-                            <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...additives]; a[i] = { ...a[i], percent: num(v) }; setAdditives(a); }} />
-                            <span className="text-[10px] text-muted-foreground">%</span>
-                            <button className="text-destructive text-[10px]" onClick={() => setAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                          <div key={i} className="mb-2 space-y-1">
+                            <div className="flex gap-1 items-center">
+                              <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...additives]; a[i] = { ...a[i], name: v, pricingId: undefined }; setAdditives(a); }} />
+                              <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...additives]; a[i] = { ...a[i], percent: num(v) }; setAdditives(a); }} />
+                              <span className="text-[10px] text-muted-foreground">%</span>
+                              <button className="text-destructive text-[10px]" onClick={() => setAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                            </div>
+                            <CementProductPicker use="cement" value={add.pricingId} onSelect={product => setAdditives(current =>
+                              current.map((item, index) => index === i ? { ...item, name: product.name, pricingId: product.id } : item))} />
                           </div>
                         ))}
                       </div>
@@ -1228,11 +1172,15 @@ export default function CementPlug() {
                                 <Button variant="ghost" size="sm" className="h-5 text-[10px] px-1" onClick={() => setViscousPadAdditives(a => [...a, { name: "Добавка", percent: 0 }])}>+ добавка</Button>
                               </div>
                               {viscousPadAdditives.map((add, i) => (
-                                <div key={i} className="flex gap-1 items-center mb-1">
-                                  <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...viscousPadAdditives]; a[i] = { ...a[i], name: v }; setViscousPadAdditives(a); }} />
-                                  <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...viscousPadAdditives]; a[i] = { ...a[i], percent: num(v) }; setViscousPadAdditives(a); }} />
-                                  <span className="text-[10px] text-muted-foreground">%</span>
-                                  <button className="text-destructive text-[10px]" onClick={() => setViscousPadAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                                <div key={i} className="mb-2 space-y-1">
+                                  <div className="flex gap-1 items-center">
+                                    <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...viscousPadAdditives]; a[i] = { ...a[i], name: v, pricingId: undefined }; setViscousPadAdditives(a); }} />
+                                    <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...viscousPadAdditives]; a[i] = { ...a[i], percent: num(v) }; setViscousPadAdditives(a); }} />
+                                    <span className="text-[10px] text-muted-foreground">%</span>
+                                    <button className="text-destructive text-[10px]" onClick={() => setViscousPadAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                                  </div>
+                                  <CementProductPicker use="buffer" value={add.pricingId} onSelect={product => setViscousPadAdditives(current =>
+                                    current.map((item, index) => index === i ? { ...item, name: product.name, pricingId: product.id } : item))} />
                                 </div>
                               ))}
                             </div>
@@ -1245,11 +1193,15 @@ export default function CementPlug() {
                           <Button variant="ghost" size="sm" className="h-5 text-[10px] px-1" onClick={() => setSpacerAdditives(a => [...a, { name: "Добавка", percent: 0 }])}>+ добавка</Button>
                         </div>
                         {spacerAdditives.map((add, i) => (
-                          <div key={i} className="flex gap-1 items-center mb-1">
-                            <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...spacerAdditives]; a[i] = { ...a[i], name: v }; setSpacerAdditives(a); }} />
-                            <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...spacerAdditives]; a[i] = { ...a[i], percent: num(v) }; setSpacerAdditives(a); }} />
-                            <span className="text-[10px] text-muted-foreground">%</span>
-                            <button className="text-destructive text-[10px]" onClick={() => setSpacerAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                          <div key={i} className="mb-2 space-y-1">
+                            <div className="flex gap-1 items-center">
+                              <BlurInput className="h-6 text-[10px] flex-1" value={add.name} onValueCommit={v => { const a = [...spacerAdditives]; a[i] = { ...a[i], name: v, pricingId: undefined }; setSpacerAdditives(a); }} />
+                              <BlurInput type="number" className="h-6 text-[10px] w-16" value={add.percent || ""} onValueCommit={v => { const a = [...spacerAdditives]; a[i] = { ...a[i], percent: num(v) }; setSpacerAdditives(a); }} />
+                              <span className="text-[10px] text-muted-foreground">%</span>
+                              <button className="text-destructive text-[10px]" onClick={() => setSpacerAdditives(a => a.filter((_, idx) => idx !== i))}>✕</button>
+                            </div>
+                            <CementProductPicker use="buffer" value={add.pricingId} onSelect={product => setSpacerAdditives(current =>
+                              current.map((item, index) => index === i ? { ...item, name: product.name, pricingId: product.id } : item))} />
                           </div>
                         ))}
                       </div>
@@ -1860,6 +1812,9 @@ export default function CementPlug() {
             )}
           </div>
 
+          <SpecialOperationPlanning key={placementMode} title={isCasingMode ? "Цементный мост в колонне" : "Цементный мост в открытом стволе"}
+            scope={`bridge-${placementMode}`} operation={operation} />
+
           {/* Animation */}
           {results && (
             <CementPlugAnimation inputs={buildInputs()} results={results} />
@@ -1881,7 +1836,7 @@ export default function CementPlug() {
                 <CardContent className="pt-0" ref={chartRef}>
                   <div className="overflow-x-auto -mx-4 px-4 md:mx-0 md:px-0">
                     <div className="min-w-[600px]">
-                      <CementPlugPressureChart inputs={buildInputs()} results={results} fracGradient={fracGradient} />
+                      <CementPlugPressureChart inputs={inputsAtCalc} results={results} fracGradient={fracGradient} series={pressureSeries} />
                     </div>
                   </div>
                 </CardContent>
