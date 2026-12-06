@@ -133,6 +133,7 @@ export interface InjectivityPoint {
 }
 
 export interface RirInputs {
+  ownSurvey?: boolean;
   /** Independent RIR recipes and laboratory measurements, persisted with this technology. */
   laboratory?: RirLabStore;
   wellDepthMD: number;

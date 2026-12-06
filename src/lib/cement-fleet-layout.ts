@@ -7,8 +7,9 @@ type Edge={from:string;to:string;fluid:string;kind:string;dashed?:boolean};
 export function cementFleetConnections(r:LogisticsResult):Edge[]{
  const classic=r.scheme==='classic',integrated=r.scheme==='single'||r.scheme==='twin';
  const has=(id:string)=>r.equipment.some(e=>e.id===id&&e.count>0),edges:Edge[]=[];
- const link=(from:string,to:string,fluid:string,kind:string,dashed=false)=>{if((has(from)||['water-source','funnel'].includes(from))&&(has(to)||['well','funnel','water-source'].includes(to)))edges.push({from,to,fluid,kind,dashed});};
- if(classic){link('water-source','blend-ca',WATER,'water');link('mixer','funnel',DRY,'dry');link('blend-ca','funnel',WATER,'jet-water');link('funnel','averaging',SLURRY,'mixed-slurry');link('averaging','main',SLURRY,'suction');}
+ const link=(from:string,to:string,fluid:string,kind:string,dashed=false)=>{if((has(from)||['water-source','funnel','ready-fluid'].includes(from))&&(has(to)||['well','funnel','water-source'].includes(to)))edges.push({from,to,fluid,kind,dashed});};
+ if(r.preparedFluid){link('ready-fluid','main',SLURRY,'suction');link('ready-fluid','support-ca',SLURRY,'suction');}
+ else if(classic){link('water-source','blend-ca',WATER,'water');link('mixer','funnel',DRY,'dry');link('blend-ca','funnel',WATER,'jet-water');link('funnel','averaging',SLURRY,'mixed-slurry');link('averaging','main',SLURRY,'suction');}
  else {const mixer=integrated?'main':'mixer';link('water-source',mixer,WATER,'water');link('bulk',mixer,DRY,'dry');if(!integrated){if(has('averaging')){link('mixer','averaging',SLURRY,'mixed-slurry');link('averaging','main',SLURRY,'suction');}else link('mixer','main',SLURRY,'suction');}if(integrated)link('main','support-ca',SLURRY,'suction');}
  const outlet=has('manifold')?'manifold':'well';
  link('main',outlet,PRESSURE,'discharge');link('support-ca',outlet,PRESSURE,'discharge');if(has('manifold'))link('manifold','well',PRESSURE,'common-discharge');
@@ -35,7 +36,10 @@ export function cementFleetLayoutPositions(r:LogisticsResult){
  const mainY=main?.y??280,mainBottom=bottom(main,280);
  const support=add('support-ca',mainY,'right');
  const skc=add('skc',Math.max(mainBottom,bottom(support,mainBottom))+40,'right');
- if(classic){
+ if(r.preparedFluid){
+  add('reserve-ca',mainBottom+40,'left');
+  nodes.push({id:'ready-fluid',x:500,y:mainBottom+70,width:320,height:72,title:'Готовый состав',note:'Ёмкость и подача по техкарте состава',color:SLURRY});
+ }else if(classic){
   const reserve=add('reserve-ca',mainBottom+40,'left');
   const averaging=add('averaging',mainBottom+40);
   const prepY=Math.max(bottom(averaging,mainBottom),bottom(reserve,mainBottom),bottom(skc,mainBottom))+40;

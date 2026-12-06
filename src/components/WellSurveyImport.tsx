@@ -5,10 +5,17 @@ import { Input } from '@/components/ui/input';
 import { buildCaliper, buildSurvey, decodeSurveyText, knownLengthUnit, knownAngleUnit, parseLas, parseSurveyText, surveyColumns, SURVEY_MAX_BYTES, type ImportTable, type LengthUnit, type AngleUnit } from '@/lib/well-survey-import';
 import { interpolateTVD, type WellData } from '@/lib/cementing-calculations';
 
-type Props={kind:'trajectory'|'caliper';wellData:WellData;onChange:(w:WellData)=>void};
+type SurveyPatch = Pick<WellData, 'trajectory'> & Partial<Pick<WellData, 'wellDepthTVD'>>;
+type SurveyProps = { kind: 'trajectory'; wellData: Pick<WellData, 'wellDepthMD' | 'trajectory'>; onApplyTrajectory: (w: SurveyPatch) => void };
+type FullWellProps = { kind: 'trajectory' | 'caliper'; wellData: WellData; onChange: (w: WellData) => void };
+type Props = SurveyProps | FullWellProps;
+
 const unitNames:Record<LengthUnit,string>={m:'м',ft:'фут',mm:'мм',cm:'см',in:'дюйм'};
 const selectClass='h-8 rounded border border-input bg-background px-2 text-xs w-full';
-export default function WellSurveyImport({kind,wellData,onChange}:Props){
+export default function WellSurveyImport(props:Props){
+  const {kind,wellData}=props;
+  const nominalDiameter=props.kind==='caliper'?props.wellData.holeDiameter:0;
+  const previousDepth=props.kind==='caliper'?props.wellData.prevCasingDepth:0;
   const loadToken=useRef(0);
   useEffect(()=>()=>{loadToken.current++;},[]);
   const [workbook,setWorkbook]=useState<ArrayBuffer|null>(null),[sheets,setSheets]=useState<string[]>([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(''),[firstRow,setFirstRow]=useState(''),[lastRow,setLastRow]=useState('');
@@ -23,14 +30,14 @@ export default function WellSurveyImport({kind,wellData,onChange}:Props){
       if(!depthUnit)throw new Error('Выберите единицы глубины.');
       if(kind==='caliper'){
         if(!diameterUnit)throw new Error('Выберите единицы диаметра.');
-        return {caliper:buildCaliper(table,{depthColumn:md,diameterColumn:cal,depthUnit,diameterUnit,nominalDiameterMm:wellData.holeDiameter,topMD:Math.max(0,wellData.prevCasingDepth),bottomMD:wellData.wellDepthMD,maxGapM:maxGap,intervalStepM:intervalStep})};
+        return {caliper:buildCaliper(table,{depthColumn:md,diameterColumn:cal,depthUnit,diameterUnit,nominalDiameterMm:nominalDiameter,topMD:Math.max(0,previousDepth),bottomMD:wellData.wellDepthMD,maxGapM:maxGap,intervalStepM:intervalStep})};
       }
       if(!angleUnit||!azimuthUnit)throw new Error('Выберите известные единицы зенита и азимута.');
       const survey=buildSurvey(table,{md,azimuth:az,zenith:inc},depthUnit,angleUnit,azimuthUnit,{maxGapM:surveyGap,targetDepthMD:wellData.wellDepthMD});
       if([inc,az].some(i=>i>=0&&!table.columns[i].unit))survey.warnings.push('В заголовке не указаны единицы одного из углов. Проверьте выбранные единицы перед применением; по умолчанию выбраны градусы.');
       return {survey};
     }catch(e){return {error:e instanceof Error?e.message:String(e)};}
-  },[table,md,az,inc,cal,depthUnit,diameterUnit,angleUnit,azimuthUnit,surveyGap,maxGap,intervalStep,kind,wellData.holeDiameter,wellData.prevCasingDepth,wellData.wellDepthMD]);
+  },[table,md,az,inc,cal,depthUnit,diameterUnit,angleUnit,azimuthUnit,surveyGap,maxGap,intervalStep,kind,nominalDiameter,previousDepth,wellData.wellDepthMD]);
   const angleFor=(t:ImportTable,col:number):AngleUnit|''=>col<0?'':t.columns[col].unit?knownAngleUnit(t.columns[col].unit)??'':'deg';
   const acceptTable=(t:ImportTable)=>{
     setTable(t);setError('');setNotice('');
@@ -94,13 +101,20 @@ export default function WellSurveyImport({kind,wellData,onChange}:Props){
       </div>
       <div className="overflow-auto max-h-36 text-[11px]"><table className="w-full"><thead><tr><th>Строка файла</th>{table.columns.map((c,i)=><th className="text-left px-2" key={i}>{c.name}{c.unit?` (${c.unit})`:''}</th>)}</tr></thead><tbody>{table.rows.slice(0,5).map((r,i)=><tr key={i}><td>{table.sourceRows?.[i]??i+1}</td>{r.map((v,j)=><td className="px-2" key={j}>{v??'NULL'}</td>)}</tr>)}</tbody></table></div>
       {preview?.error&&<p role="alert" className="text-xs text-destructive">{preview.error}</p>}
-      {preview?.caliper&&<div className="text-xs space-y-1"><p>Открытый ствол: {wellData.prevCasingDepth}–{wellData.wellDepthMD} м MD. Номинальный диаметр: {wellData.holeDiameter} мм.</p><p>Интервалов: {preview.caliper.intervals.length}; покрытие: {preview.caliper.coveredM.toFixed(2)} м; диаметр: {preview.caliper.minDiameterMm.toFixed(1)}–{preview.caliper.maxDiameterMm.toFixed(1)} мм.</p><p>Будут заменены все текущие интервалы кавернозности. K рассчитан по средней площади; объём сохраняется при усреднении по шагу, локальные пики и сужения сглаживаются; измеренный эквивалентный диаметр сохраняется независимо от номинала.</p></div>}
-      {preview?.caliper&&preview.caliper.uncovered.length>0&&<p className="text-xs text-amber-700">Без измеренного диаметра (используется K={wellData.cavernCoeff}): {preview.caliper.uncovered.slice(0,10).map(x=>`${x.fromMD.toFixed(2)}-${x.toMD.toFixed(2)} м`).join('; ')}{preview.caliper.uncovered.length>10?`; ещё ${preview.caliper.uncovered.length-10} участков`:''}.</p>}
+      {kind==='caliper'&&preview?.caliper&&<div className="text-xs space-y-1"><p>Открытый ствол: {wellData.prevCasingDepth}–{wellData.wellDepthMD} м MD. Номинальный диаметр: {wellData.holeDiameter} мм.</p><p>Интервалов: {preview.caliper.intervals.length}; покрытие: {preview.caliper.coveredM.toFixed(2)} м; диаметр: {preview.caliper.minDiameterMm.toFixed(1)}–{preview.caliper.maxDiameterMm.toFixed(1)} мм.</p><p>Будут заменены все текущие интервалы кавернозности. K рассчитан по средней площади; объём сохраняется при усреднении по шагу, локальные пики и сужения сглаживаются; измеренный эквивалентный диаметр сохраняется независимо от номинала.</p></div>}
+      {kind==='caliper'&&preview?.caliper&&preview.caliper.uncovered.length>0&&<p className="text-xs text-amber-700">Без измеренного диаметра (используется K={wellData.cavernCoeff}): {preview.caliper.uncovered.slice(0,10).map(x=>`${x.fromMD.toFixed(2)}-${x.toMD.toFixed(2)} м`).join('; ')}{preview.caliper.uncovered.length>10?`; ещё ${preview.caliper.uncovered.length-10} участков`:''}.</p>}
       {preview?.survey&&<p className="text-xs">Будет заменена текущая инклинометрия. Точек: {preview.survey.points.length}; конечная MD: {preview.survey.points[preview.survey.points.length-1].md.toFixed(2)} м; TVD: {preview.survey.points[preview.survey.points.length-1].tvd.toFixed(2)} м (минимальная кривизна). Глубина скважины по стволу не изменяется.</p>}
       {warnings.map((w,i)=><p key={i} className="text-xs text-amber-700 dark:text-amber-400">{w}</p>)}
       <div className="flex gap-2"><Button size="sm" disabled={!preview||!!preview.error} onClick={()=>{
-        if(preview?.caliper){onChange({...wellData,cavernIntervals:preview.caliper.intervals.map(iv=>({...iv,diameterMm:wellData.holeDiameter*Math.sqrt(iv.coeff)})),caliperLog:{fileName:name,curve:table.columns[cal].name,importedAt:new Date().toISOString(),depthUnit,diameterUnit,nominalDiameterMm:wellData.holeDiameter,intervalStepM:intervalStep,maxGapM:maxGap,samples:preview.caliper.measurements}});setNotice(`LAS применён: ${preview.caliper.intervals.length} интервалов. Пересчитайте программу.`);}
-        if(preview?.survey){onChange({...wellData,trajectory:preview.survey.points,...(preview.survey.points[preview.survey.points.length-1].md>=wellData.wellDepthMD?{wellDepthTVD:interpolateTVD(wellData.wellDepthMD,preview.survey.points)}:{})});setNotice(`Инклинометрия применена. Точек в профиле: ${preview.survey.points.length}. Пересчитайте программу.`);}
+        if(props.kind==='caliper'&&preview?.caliper){props.onChange({...props.wellData,cavernIntervals:preview.caliper.intervals.map(iv=>({...iv,diameterMm:nominalDiameter*Math.sqrt(iv.coeff)})),caliperLog:{fileName:name,curve:table.columns[cal].name,importedAt:new Date().toISOString(),depthUnit,diameterUnit,nominalDiameterMm:nominalDiameter,intervalStepM:intervalStep,maxGapM:maxGap,samples:preview.caliper.measurements}});setNotice(`LAS применён: ${preview.caliper.intervals.length} интервалов. Пересчитайте программу.`);}
+        if(props.kind==='trajectory'&&preview?.survey){
+          const {points}=preview.survey;
+          const survey:SurveyPatch={trajectory:points,...(points[points.length-1].md>=wellData.wellDepthMD
+            ?{wellDepthTVD:interpolateTVD(wellData.wellDepthMD,points)}:{})};
+          if('onApplyTrajectory' in props) props.onApplyTrajectory(survey);
+          else props.onChange({...props.wellData,...survey});
+          setNotice(`Инклинометрия применена. Точек в профиле: ${points.length}. Пересчитайте программу.`);
+        }
       }}>Применить {kind==='caliper'?'кавернометрию':'инклинометрию'}</Button><Button variant="outline" size="sm" onClick={()=>{loadToken.current++;setTable(null);setWorkbook(null);setSheets([]);setError('');setNotice('');setBusy(false);}}>Закрыть предпросмотр</Button></div>
     </>}
   </details>;

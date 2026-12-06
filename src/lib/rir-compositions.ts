@@ -33,7 +33,7 @@ export interface CompositionConditions {
   maxViscosityMPas?: number;
 }
 
-export interface CompComponent { name: string; role: string; purpose: string; /** % от массы цемента или м.ч. на 100 м.ч. смолы */ dose: number; doseUnit: string; kgPerM3: number; sg: number }
+export interface CompComponent { name: string; productId?: string; role: string; purpose: string; /** % от массы цемента или м.ч. на 100 м.ч. смолы */ dose: number; doseUnit: string; kgPerM3: number; sg: number }
 
 export interface CurvePoint { x: number; y: number }
 

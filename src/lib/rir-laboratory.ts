@@ -129,7 +129,7 @@ export function withRirLab(comp: RirCompositionResult | null, inp: RirInputs, c:
   const m = recipeMass(d);
   return { ...comp, primary: { ...comp.primary, title: d.title || comp.primary.title,
     components: m.rows.filter(x => x.role !== "water").map(x => ({
-      name: materialLabel(x), role: x.role, purpose: "Фактическая рецептура РИР",
+      name: materialLabel(x), productId: x.productId, role: x.role, purpose: "Фактическая рецептура РИР",
       dose: x.parts, doseUnit: "масс. ч.", kgPerM3: x.kgPerM3, sg: x.sg })),
     waterLPerM3: m.rows.filter(x => x.role === "water").reduce((s, x) => s + x.kgPerM3 / x.sg, 0),
     densityGcm3: d.facts.density!, workLifeAtBhctMin: d.facts.workLifeMin!,

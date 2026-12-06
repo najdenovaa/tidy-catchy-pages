@@ -64,7 +64,13 @@ function PriceFields({ label, price, onChange }: { label: string; price: Price; 
 const moneyText = (value: Money | null) =>
   value ? `${currency.format(value.net)} без НДС · ${currency.format(value.gross)} с НДС` : "Не рассчитано";
 
-export default function OperationEconomicsSection({ plan, materials, casingType }: { plan: LogisticsResult; materials: MaterialSummary; casingType?: CasingType }) {
+export interface OperationCostExport {
+  fleet: ReturnType<typeof calculateOperationEconomics>;
+  operation: ReturnType<typeof calculateFullOperationCost>;
+  incomplete: number;
+}
+
+export default function OperationEconomicsSection({ plan, materials, casingType, actions }: { plan: LogisticsResult; materials: MaterialSummary; casingType?: CasingType; actions?: (cost: OperationCostExport) => React.ReactNode }) {
   const [inputs, setInputs] = useState(initialEconomics);
   const [memoryOnly, setMemoryOnly] = useState(false);
   const [importStatus, setImportStatus] = useState("");
@@ -288,6 +294,7 @@ export default function OperationEconomicsSection({ plan, materials, casingType 
                 Промежуточный итог по заполненным данным. Требуют заполнения позиций: {incomplete}.
               </p>
             )}
+            {actions?.({ fleet: total, operation, incomplete })}
           </section>
           <p className="text-xs text-muted-foreground">
             {memoryOnly ? "Браузер не смог сохранить ставки после закрытия страницы." : "Расценки и параметры сохраняются в этом браузере."}

@@ -10,6 +10,7 @@ interface Props {
   inputs: PlugInputs;
   results: PlugResults;
   fracGradient: number;
+  series?: PressureTimePoint[];
 }
 
 const COLORS = {
@@ -53,10 +54,10 @@ function CustomTooltip({ active, payload, label }: any) {
   );
 }
 
-export default function CementPlugPressureChart({ inputs, results, fracGradient }: Props) {
+export default function CementPlugPressureChart({ inputs, results, fracGradient, series }: Props) {
   const data = useMemo(() => {
-    return simulatePlugPressures(inputs, results, fracGradient);
-  }, [inputs, results, fracGradient]);
+    return series ?? simulatePlugPressures(inputs, results, fracGradient);
+  }, [inputs, results, fracGradient, series]);
 
   if (!data.length) return null;
 
