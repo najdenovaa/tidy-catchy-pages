@@ -27,7 +27,7 @@ export default function PlugSlumpSection({ inputs, results, diagramRef }: {
   if (applicable && top.trim() && bottom.trim()) {
     try {
       const proposed = plugSlumpScenario({
-        projectTopMD, bottomMD, placedTopMD, wellBottomMD,
+        projectTopMD, bottomMD, placedTopMD: placedTop, wellBottomMD,
         topReachM: Number(top), bottomReachM: Number(bottom),
       });
       const extent = plugSurveyProfile(inputs.well.trajectory, proposed.outerTopMD, proposed.outerBottomMD, []);
