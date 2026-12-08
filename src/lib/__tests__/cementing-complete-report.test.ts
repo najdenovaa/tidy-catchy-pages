@@ -59,7 +59,8 @@ it("exports a complete report with a full-width A4 grid, actual clearances and d
     ex.fractureGradient, volume.displacementVolumeWithCompression);
   const svg = [...rheologyReportFigures(dData), ...buildStopStorageReportSvgs(pressure.stopStorage),...buildHydraulicReportSvgs(pressure.points,undefined,pressure.stageBoundaries,pressure.observation), ...buildWellReportSvgs(reportWell, slurries), ...buildCementingReportSvgs(reportWell, extras)];
   expect(svg.some(f => f.title.includes("веник по глубине башмака"))).toBe(false);
-  expect(svg.some(f => f.title.includes("Сечение через вершины"))).toBe(false);
+  expect(svg.some(f => f.title.includes("Сечение через вершины"))).toBe(true);
+  expect(svg.some(f => f.title.startsWith("Центратор на MD"))).toBe(true);
   expect(svg.some(f => f.title.includes("ЭЦП во времени"))).toBe(true);
   expect(svg.some(f => f.title.includes("Совмещённый график"))).toBe(true);
   expect(svg.some(f => f.title.includes("конец продавки"))).toBe(true);

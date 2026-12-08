@@ -44,7 +44,13 @@ export function displacementReportKey(p: DisplacementReportInput, settings: Disp
   return JSON.stringify([WELL_GEOMETRY_MODEL_VERSION, "displacement-spaces-v8-angular-momentum", p.wellData, p.slurries, p.buffers, p.drillingFluid, p.displacementFluids, p.volumes,p.flushTimeMin??0,p.flushVolumeM3??0, {maxTimeStepS:settings.maxTimeStepS||null,frameIntervalS:settings.frameIntervalS||null,fine:settings.fine,rotationRpm:settings.rotationRpm,settleMin:settings.settleMin,pipeEnabled:settings.pipeEnabled!==false,annulusEnabled:settings.annulusEnabled!==false}]);
 }
 export function resolveCentralizationReport(data: CentralizationReportData | null, w: WellData, mudDensity: number) {
-  if (!data?.calculated) return null;
+  if (!data) return null;
+  if (!data.calculated) {
+    if (!data.turbulatorFluid || !data.turbulatorDesign || data.turbulatorRateLps===undefined || !data.turbPoints.length) return null;
+    const {turbulatorFluid,turbulatorDesign,turbulatorRateLps}=data;
+    const turbulatorFlows=data.turbPoints.map(point=>calculateTurbulatorFlow(w,point,turbulatorRateLps,turbulatorFluid,turbulatorDesign));
+    return {...data,results:[],turbulatorFlows};
+  }
   let intervals = data.intervals, autoResults = data.autoResults;
   if (data.mode === "auto" && data.autoSpec && data.jointLength && data.targetStandoff) {
     autoResults = autoPlaceCentralizers(w, data.autoSpec, data.jointLength, data.targetStandoff, mudDensity,
@@ -60,18 +66,34 @@ export function resolveCentralizationReport(data: CentralizationReportData | nul
     // Existing installation sheet is valid only for the geometry which generated it.
     joints: buildCentralizerJointSchedule(w.casingDepthMD, intervals) };
 }
-export async function runDisplacementForReport(p: DisplacementReportInput, settings: DisplacementReportSettings): Promise<DisplacementReportData> {
-  const worker = new Worker(new URL("../workers/displacement2d.worker.ts", import.meta.url), { type: "module" });
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { worker.terminate(); reject(new Error("Расчёт замещения превысил 180 с")); }, 180000);
-    const done = () => { clearTimeout(timer); worker.terminate(); };
-    worker.onmessage = e => {
-      const m = e.data; if (m.progress !== undefined) return;
+class ReportWorkerError extends Error {}
+
+function collectDisplacement(worker:Worker,p:DisplacementReportInput,settings:DisplacementReportSettings):Promise<DisplacementReportData>{
+  return new Promise((resolve,reject)=>{
+    const done=()=>{clearTimeout(timer);worker.terminate();};
+    const fail=(error:Error)=>{done();reject(error);};
+    const timer=setTimeout(()=>fail(new Error("Расчёт замещения превысил 360 с")),360000);
+    worker.onmessage=({data:m})=>{
+      if(m.id!==1||m.progress!==undefined)return;
+      if(m.error){fail(new Error(m.error));return;}
       done();
-      if (m.error) reject(new Error(m.error));
-      else resolve({ inputKey: displacementReportKey(p, settings), result: m.result, pipe:m.pipe, timeline:m.timeline, meta: m.meta, stages: m.stages, settings });
+      resolve({inputKey:displacementReportKey(p,settings),result:m.result,pipe:m.pipe,timeline:m.timeline,meta:m.meta,stages:m.stages,settings});
     };
-    worker.onerror = err => { done(); reject(new Error(err.message || "Не выполнен расчёт замещения")); };
-    worker.postMessage({ id: 1, data: p, ...settings });
+    worker.onerror=event=>fail(new ReportWorkerError(event.message||"Не удалось запустить расчёт замещения в фоновом потоке"));
+    worker.onmessageerror=()=>fail(new ReportWorkerError("Браузер не смог получить данные расчёта замещения"));
+    try{worker.postMessage({id:1,data:p,...settings});}
+    catch(error){fail(new Error(error instanceof Error?error.message:String(error)));}
   });
+}
+
+export async function runDisplacementForReport(p: DisplacementReportInput, settings: DisplacementReportSettings): Promise<DisplacementReportData> {
+  let primary:Worker|undefined;
+  try { primary=new Worker(new URL("../workers/displacement2d.worker.ts",import.meta.url),{type:"module"}); }
+  catch { /* Retry with the bundled solver when the browser cannot load the external worker. */ }
+  if(primary){
+    try{return await collectDisplacement(primary,p,settings);}
+    catch(error){if(!(error instanceof ReportWorkerError)) throw error;}
+  }
+  const {default:EmbeddedDisplacementWorker}=await import("../workers/displacement2d.worker?worker&inline");
+  return collectDisplacement(new EmbeddedDisplacementWorker(),p,settings);
 }

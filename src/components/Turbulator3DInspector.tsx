@@ -8,8 +8,8 @@ import type { TurbulatorPoint } from '@/lib/centralization-calculations';
 
 type V = [number,number,number];
 /** Same lightweight SVG/painter renderer as Centralizer3DInspector. Metres internally. */
-export default function Turbulator3DInspector({result,pipeOD,zenith=0,azimuth=0,viewAboveM,viewBelowM,rateLps}:{result:TurbulatorFlowResult;pipeOD:number;zenith?:number;azimuth?:number;viewAboveM?:number;viewBelowM?:number;rateLps?:number}){
- const uid=useId().replace(/:/g,''),[orbit,setOrbit]=useState(25),[axial,setAxial]=useState(false),[wall,setWall]=useState(true),[flow,setFlow]=useState(true),[play,setPlay]=useState(true),[transparent,setTransparent]=useState(true);
+export default function Turbulator3DInspector({result,pipeOD,zenith=0,azimuth=0,viewAboveM,viewBelowM,rateLps,reportView=false}:{result:TurbulatorFlowResult;pipeOD:number;zenith?:number;azimuth?:number;viewAboveM?:number;viewBelowM?:number;rateLps?:number;reportView?:boolean}){
+ const uid=useId().replace(/:/g,''),[orbit,setOrbit]=useState(25),[axial,setAxial]=useState(false),[wall,setWall]=useState(true),[flow,setFlow]=useState(true),[play,setPlay]=useState(!reportView),[transparent,setTransparent]=useState(true);
  const p=result.point,pr=pipeOD/2000,br=result.boreMm/2000;
  const offset=(br-pr)*(1-Math.max(0,Math.min(100,result.standoffPct))/100);
  const length=(p.lengthMm??180)/1000,thickness=(p.sleeveThicknessMm??3)/1000;
@@ -80,6 +80,17 @@ export default function Turbulator3DInspector({result,pipeOD,zenith=0,azimuth=0,
    <animate attributeName="opacity" values={front?track.frontOpacity:track.backOpacity} keyTimes={track.keyTimes} dur={`${track.seconds}s`} begin={begin} repeatCount="indefinite" calcMode="discrete"/>
   </circle>;
  }));
+ const scene=<svg xmlns="http://www.w3.org/2000/svg" width={reportView?600:undefined} height={reportView?560:undefined} data-flow-transit-s={transitSeconds} data-calculated-swirl="true" viewBox="0 0 600 560" className="w-full max-h-[620px]" role="img" aria-label="Красная втулка с наклонными рёбрами; поток снаружи, закрутка выше изделия">
+    <defs><radialGradient id={`${uid}-bg`}><stop stopColor="#223149"/><stop offset="1" stopColor="#080f1d"/></radialGradient></defs>
+    <rect width="600" height="560" rx="12" fill={`url(#${uid}-bg)`}/>
+    {wall&&<g stroke="#64748b" opacity=".4" fill="none">{[lo,hi].map(z=><polyline key={z} points={str(wallRing(z))}/>)}{[0,1,2,3,4,5,6,7].map(k=><polyline key={k} points={str([[offset+br*Math.cos(k*Math.PI/4),br*Math.sin(k*Math.PI/4),lo],[offset+br*Math.cos(k*Math.PI/4),br*Math.sin(k*Math.PI/4),hi]])}/>)}</g>}
+    {drawPaths(false)}{drawParticles(false)}
+    {faces.map((f,i)=><polygon key={i} points={str(f.points)} opacity={f.red?1:transparent?.18:1} fill={f.red?`rgb(${Math.round(145+100*f.light)},${Math.round(12+26*f.light)},${Math.round(30+32*f.light)})`:`hsl(215,10%,${28+30*f.light}%)`} stroke="none"/>)}
+    {drawPaths(true)}{drawParticles(true)}
+    <g fill="#cbd5e1" fontSize="12"><text x="20" y="28">{axial?'Вид вдоль оси':'Восходящий поток · к устью ↑'}</text><text x="20" y="526">Поток только снаружи втулки и трубы</text><text x="20" y="547">{result.lengthM>visible?`Показано ${visible.toFixed(1)} м из рассчитанных ${result.lengthM.toFixed(1)} м`:'Затухание вращательного момента рассчитано по длине'}</text></g>
+    {result.valid&&result.lengthM>0&&!axial&&<g stroke="#fbbf24" fill="#fbbf24" fontSize="12">{(()=>{const a=xy([br*1.35,0,0]),b=xy([br*1.35,0,Math.min(visible,result.lengthM)]);return <><line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]}/><text x="20" y="52" stroke="none">{result.reachedThreshold?`L₉₉․₉ = ${result.lengthM.toFixed(2)} м`:`${surfaceLimited?'До устья':'Рассчитано'} ${result.lengthM.toFixed(2)} м; L₉₉․₉ не достигнуто`}</text></>;})()}</g>}
+   </svg>;
+ if(reportView)return scene;
  return <section className="rounded-xl border border-border overflow-hidden" aria-label="3D турбулизатора и вихревого потока">
   <div className="p-3 border-b text-sm"><b>Турбулизатор · MD {p.md} м</b><p className="text-xs text-muted-foreground">Зенит {zenith.toFixed(1)}° · азимут {azimuth.toFixed(1)}° · Standoff {result.standoffPct.toFixed(1)}% · посадка на трубе без проточного зазора</p></div>
   <div className="bg-slate-950 text-slate-200 p-3">
@@ -92,16 +103,7 @@ export default function Turbulator3DInspector({result,pipeOD,zenith=0,azimuth=0,
     <p className="text-slate-400">Линии и частицы следуют рассчитанному полю окружной скорости. Масштаб 1:1. Белая частица проходит всю траекторию непрерывно. Форма линии определяется отношением скоростей; частота вращения растёт с окружной скоростью.</p>
    </div>
    <style>{'@media (prefers-reduced-motion: reduce){.turbulator-particle{display:none}}'}</style>
-   <svg data-flow-transit-s={transitSeconds} data-calculated-swirl="true" viewBox="0 0 600 560" className="w-full max-h-[620px]" role="img" aria-label="Красная втулка с наклонными рёбрами; поток снаружи, закрутка выше изделия">
-    <defs><radialGradient id={`${uid}-bg`}><stop stopColor="#223149"/><stop offset="1" stopColor="#080f1d"/></radialGradient></defs>
-    <rect width="600" height="560" rx="12" fill={`url(#${uid}-bg)`}/>
-    {wall&&<g stroke="#64748b" opacity=".4" fill="none">{[lo,hi].map(z=><polyline key={z} points={str(wallRing(z))}/>)}{[0,1,2,3,4,5,6,7].map(k=><polyline key={k} points={str([[offset+br*Math.cos(k*Math.PI/4),br*Math.sin(k*Math.PI/4),lo],[offset+br*Math.cos(k*Math.PI/4),br*Math.sin(k*Math.PI/4),hi]])}/>)}</g>}
-    {drawPaths(false)}{drawParticles(false)}
-    {faces.map((f,i)=><polygon key={i} points={str(f.points)} opacity={f.red?1:transparent?.18:1} fill={f.red?`rgb(${Math.round(145+100*f.light)},${Math.round(12+26*f.light)},${Math.round(30+32*f.light)})`:`hsl(215,10%,${28+30*f.light}%)`} stroke="none"/>)}
-    {drawPaths(true)}{drawParticles(true)}
-    <g fill="#cbd5e1" fontSize="12"><text x="20" y="28">{axial?'Вид вдоль оси':'Восходящий поток · к устью ↑'}</text><text x="20" y="526">Поток только снаружи втулки и трубы</text><text x="20" y="547">{result.lengthM>visible?`Показано ${visible.toFixed(1)} м из рассчитанных ${result.lengthM.toFixed(1)} м`:'Затухание вращательного момента рассчитано по длине'}</text></g>
-    {result.valid&&result.lengthM>0&&!axial&&<g stroke="#fbbf24" fill="#fbbf24" fontSize="12">{(()=>{const a=xy([br*1.35,0,0]),b=xy([br*1.35,0,Math.min(visible,result.lengthM)]);return <><line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]}/><text x="20" y="52" stroke="none">{result.reachedThreshold?`L₉₉․₉ = ${result.lengthM.toFixed(2)} м`:`${surfaceLimited?'До устья':'Рассчитано'} ${result.lengthM.toFixed(2)} м; L₉₉․₉ не достигнуто`}</text></>;})()}</g>}
-   </svg>
+   {scene}
    <div className="flex flex-wrap gap-4 text-xs my-2"><label><input aria-label="Прозрачная труба" type="checkbox" checked={transparent} onChange={e=>setTransparent(e.target.checked)}/> Прозрачная труба</label><label><input type="checkbox" checked={wall} onChange={e=>setWall(e.target.checked)}/> Контур ствола</label><label><input type="checkbox" checked={flow} onChange={e=>setFlow(e.target.checked)}/> Поток</label><label><input type="checkbox" checked={play} onChange={e=>setPlay(e.target.checked)}/> Анимация</label><button className="underline" onClick={()=>setAxial(!axial)}>{axial?'Объёмный вид':'Вдоль оси'}</button></div>
    <label className="text-xs block">Обход вокруг трубы {orbit}°<input aria-label="Поворот турбулизатора" type="range" min="-180" max="180" value={orbit} onChange={e=>setOrbit(+e.target.value)} className="w-full"/></label>
    <p className="text-xs text-slate-400">Наклон по инклинометрии; камера вращается для обзора. Траектории вычислены по окружной скорости и времени прохода. Осесимметричное приближение локального затрубья.</p>

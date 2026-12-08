@@ -13,7 +13,7 @@ import {buildProcessContract} from "@/lib/cementing-process";
 import {rheologyInputErrors} from "@/lib/cement-rheology";
 import {rheologyReportFigures} from "@/lib/rheology-report";
 import ReportContentsDialog from "@/components/ReportContentsDialog";
-import { allowedReportFigure, missingReportFigures, reportIncludes, requiresDisplacementReport, type ReportSelection } from "@/lib/cementing-report-options";
+import { allowedReportFigure, displacementSettingsForReport, missingReportFigures, reportIncludes, requiresDisplacementReport, type ReportSelection } from "@/lib/cementing-report-options";
 import { planLogistics, normalizeLogisticsSettings } from "@/lib/cement-logistics";
 import { cementFleetLayoutFigure } from "@/lib/cement-fleet-layout";
 import { centralizerInventory } from "@/lib/cementing-equipment";
@@ -427,7 +427,7 @@ export default function Index() {
       const { exportToDocx } = await import("@/lib/export-docx");
       const snap = normalizeCementingSnapshot({ wellData, drillingFluid, slurries, buffers, displacementFluids, fractureGradient, flushTimeMin, flushVolumeM3 });
       const cent = resolveCentralizationReport(centralizationReport, snap.wellData, snap.drillingFluid.density);
-      const profile = cent?.results.map(r => ({ md: r.md, standoffPct: r.standoff }));
+      const profile = cent?.calculated ? cent.results.map(r => ({ md: r.md, standoffPct: r.standoff })) : snap.wellData.standoffProfile;
       const reportWell = { ...snap.wellData, standoffProfile: profile,
         annularStandoffPct: profile?.length ? profile.reduce((s, x) => s + x.standoffPct, 0) / profile.length : snap.wellData.annularStandoffPct ?? 67 };
       const vol = calculateVolumes(reportWell, snap.slurries, snap.displacementFluids?.[0]?.compressionCoeff ?? 1);
@@ -435,12 +435,12 @@ export default function Index() {
         snap.fractureGradient, vol.displacementVolumeWithCompression, snap.flushTimeMin, snap.flushVolumeM3);
       const mats = calculateMaterials(snap.slurries, snap.buffers, reportWell);
       setCalcSnapshot(snap);
-      if (cent) setCentralizationResults(cent.results);
+      if (cent?.calculated) setCentralizationResults(cent.results);
       const extras: CementingReportExtras = { centralization: cent, warnings: [] };
       setExportStatus("Расчёт замещения");
       const data = { flushTimeMin:snap.flushTimeMin,flushVolumeM3:snap.flushVolumeM3,wellData: reportWell, slurries: snap.slurries, buffers: snap.buffers,
         drillingFluid: snap.drillingFluid, displacementFluids: snap.displacementFluids, volumes: vol };
-      const settings = displacementReportSettings;
+      const settings = displacementSettingsForReport(displacementReportSettings,selection);
       try {
         if(requiresDisplacementReport(selection)){
         const d = displacementReport?.inputKey === displacementReportKey(data, settings) ? displacementReport : await runDisplacementForReport(data, settings);
@@ -456,8 +456,11 @@ export default function Index() {
       try {
         const config=normalizeLogisticsSettings(reportWell.logistics),fleet=planLogistics(pressure,mats,snap.slurries,config);
         const figures=[...foamCharts(currentFoamReport(foamReport,reportWell,snap.drillingFluid.density),reportWell.chartPresentations),...buildStopStorageReportSvgs(pressure.stopStorage,reportWell.chartPresentations),...rheologyReportFigures(snap),...buildHydraulicReportSvgs(pressure.points,selection,pressure.stageBoundaries,pressure.observation,reportWell.chartPresentations),...buildDepthPressureReportSvgs(pressure.envelope,selection,reportWell.depthChartSettings,reportWell.chartPresentations),...buildBasketStopReportSvgs(pressure.basketStop,reportWell.depthChartSettings),...buildWellReportSvgs(reportWell,snap.slurries),...buildCementingReportSvgs(reportWell,extras,'cementing',selection),cementFleetLayoutFigure(fleet,config)].filter(x=>allowedReportFigure('cementing',selection,x));
-        extras.warnings!.push(...missingReportFigures("cementing",selection,figures));
-        extras.figures=await rasterizeReportSvgs(figures);
+        extras.figures=await rasterizeReportSvgs(figures,error=>extras.warnings!.push(error instanceof Error?error.message:String(error)));
+        const unavailable=new Set<Parameters<typeof reportIncludes>[1]>();
+        if(!cent?.calculated) for(const key of ['centralizer3D','centralizerSection','bladeProfile','standoff'] as const) unavailable.add(key);
+        if(!cent?.turbPoints.length) unavailable.add('turbulator3D');
+        extras.warnings!.push(...missingReportFigures("cementing",selection,extras.figures,unavailable));
       } catch(err){extras.warnings!.push('Часть изображений недоступна: '+(err instanceof Error?err.message:String(err)));}
       setExportStatus("Формирование Word");
       const blob = await exportToDocx(reportWell, snap.drillingFluid, snap.slurries, snap.buffers, snap.displacementFluids, snap.fractureGradient,
@@ -466,6 +469,8 @@ export default function Index() {
       if (!blob) throw new Error("Документ не создан");
       const file = { url: URL.createObjectURL(blob), name: "Программа-цементирования.docx" };
       setExportFile(file);
+      const displacementFailure=extras.warnings?.find(warning=>warning.startsWith("Замещение не рассчитано:"));
+      if(displacementFailure)setExportError("Отчёт сохранён без модели замещения. "+displacementFailure);
       // A visible link also gives mobile browsers a fresh user gesture after the calculation.
       const link = document.createElement("a");
       link.href = file.url; link.download = file.name; document.body.appendChild(link);

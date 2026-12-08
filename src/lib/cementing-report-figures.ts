@@ -1,3 +1,6 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Turbulator3DInspector from '@/components/Turbulator3DInspector';
 import {mechanicsFigures} from './cement-mechanics-report';
 import {thermalFigures} from './cement-thermal-report';
 import {fluidLabFigures} from './fluid-lab-report';
@@ -11,8 +14,9 @@ import { allowedReportFigure, type ReportScope, type ReportSelection, type Repor
 import { reportSeriesPlot } from "./report-series-plot";
 import { centralizerShape, bladeCurve, bladeSection, bladeRadius, displayCentralizerPoint } from "./centralizer-shape";
 import * as THREE from "three";
-import { centralizerMesh, surveyTransform, type Vec3 } from "./centralizer-mesh";
+import { centralizerMesh, surveyTransform, trajectoryAzimuth, type Vec3 } from "./centralizer-mesh";
 import { pathPoints, frames } from "./displacement-geometry";
+import { mechanicalSurvey } from "./casing-survey-mechanics";
 import { centralizerReportSamples } from "./cementing-report-sections";
 import { getEffectiveTrajectory, type WellData, type SlurryInput } from "./cementing-calculations";
 import type { CementingReportExtras, ReportFigure } from "./cementing-report-data";
@@ -20,11 +24,12 @@ export interface ReportSvg { plotId?:string; sourceKey?:string; reportItem?: Rep
 const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 interface Polygon { v: number[][]; color: string; opacity?: number; }
 function sceneSvg(title: string, polygons: Polygon[], width: number, height: number, lines: number[][][] = [], boreLines:number[][][] = []) {
-  const points = [...polygons.flatMap(x => x.v), ...lines.flat(), ...boreLines.flat()];
-  const xs = points.map(x => x[0]), ys = points.map(x => x[1]);
-  const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
-  const scale = Math.min((width - 70) / Math.max(1e-6, Math.max(...xs) - Math.min(...xs)),
-    (height - 110) / Math.max(1e-6, Math.max(...ys) - Math.min(...ys)));
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for (const path of [...polygons.map(p=>p.v), ...lines, ...boreLines]) for (const [x,y] of path) {
+    minX=Math.min(minX,x); maxX=Math.max(maxX,x); minY=Math.min(minY,y); maxY=Math.max(maxY,y);
+  }
+  const cx = (maxX+minX)/2, cy=(maxY+minY)/2;
+  const scale = Math.min((width-70)/Math.max(1e-6,maxX-minX),(height-110)/Math.max(1e-6,maxY-minY));
   const at = (a: number[]) => [(width / 2 + (a[0] - cx) * scale).toFixed(2), (height / 2 - (a[1] - cy) * scale).toFixed(2)].join(",");
   const sorted = polygons.slice().sort((a, b) => a.v.reduce((s, v) => s + v[2], 0) / a.v.length - b.v.reduce((s, v) => s + v[2], 0) / b.v.length);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height +
@@ -46,8 +51,25 @@ export function buildCementingReportSvgs(w: WellData, extras: CementingReportExt
       {name:'Остаток 0,1%',color:'#d97706',values:r.samples.map(()=>.001),dash:'5 4'}
     ],{note:'Оценочная модель. Жидкость: '+c.turbulatorFluid?.name+'; Q '+c.turbulatorRateLps+' л/с. Закрутка не определяет режим турбулентности.'}));
   }
-  if(scope!=='cementing'&&c)images.push(...casingDesignCharts(w,c,scope,selection));
-  if (scope==='centralization'&&extras.centralization) for (const s of centralizerReportSamples(w, extras.centralization)) {
+  if(scope!=='running'&&c&&selection?.turbulator3D!==false){
+    const valid=c.turbulatorFlows?.filter(r=>r.valid&&r.boreMm>w.casingOD)??[];
+    if(valid.length){
+      const deepest=valid.reduce((a,b)=>a.point.md>b.point.md?a:b);
+      const strongest=valid.reduce((a,b)=>a.tangentialMs>b.tangentialMs?a:b);
+      const trajectory=getEffectiveTrajectory(w);
+      for(const r of new Set([strongest,deepest])){
+        const title='Турбулизатор в стволе и линии потока, MD '+r.point.md.toFixed(1)+' м';
+        images.push({ title, reportItem:'turbulator3D', width:600, height:560, svg:renderToStaticMarkup(createElement(Turbulator3DInspector,{
+          result:r, pipeOD:w.casingOD, reportView:true, rateLps:c.turbulatorRateLps,
+          zenith:mechanicalSurvey(trajectory,r.point.md).zenith,
+          azimuth:trajectoryAzimuth(trajectory,r.point.md),
+        })) });
+      }
+    }
+  }
+  if(c&&(scope!=='cementing'||selection?.standoff!==false))
+    images.push(...casingDesignCharts(w,c,scope==='cementing'?'centralization':scope,selection).filter(f=>scope!=='cementing'||f.reportItem==='standoff'));
+  if(scope!=='running'&&c&&(selection?.centralizer3D!==false||selection?.centralizerSection!==false||selection?.bladeProfile!==false)) for (const s of centralizerReportSamples(w,c)) {
     if (!s.geometry) continue;
     const g = centralizerShape(s.spec,w.casingOD,s.bore,s.result.supportEccentricity ?? s.result.eccentricity)! , gain = 6;
     const camera = (v: Vec3) => {
@@ -146,7 +168,7 @@ export function buildCementingReportSvgs(w: WellData, extras: CementingReportExt
   }
   return images.filter(figure=>allowedReportFigure(scope,selection,figure));
 }
-export async function rasterizeReportSvgs(images: ReportSvg[]): Promise<ReportFigure[]> {
+export async function rasterizeReportSvgs(images: ReportSvg[], onError?: (error: unknown) => void): Promise<ReportFigure[]> {
   const out: ReportFigure[] = [];
   for (const x of images) {
     const url = URL.createObjectURL(new Blob([x.svg], { type: "image/svg+xml;charset=utf-8" }));
@@ -157,6 +179,9 @@ export async function rasterizeReportSvgs(images: ReportSvg[]): Promise<ReportFi
       const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Недоступен экспорт изображений");
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       out.push({ ...(x.sourceKey?{sourceKey:x.sourceKey}:{}),reportItem:x.reportItem, title: x.title, dataUrl: canvas.toDataURL("image/png"), width: x.width, height: x.height });
+    } catch (error) {
+      if(!onError) throw error;
+      onError(error);
     } finally { URL.revokeObjectURL(url); }
   }
   return out;

@@ -16,7 +16,7 @@ import { reportDataTable } from "./report-layout";
 import { inspectCentralizer } from "./centralizer-clearance";
 import { type WellData } from "./cementing-calculations";
 import { trajectoryAzimuth } from "./centralizer-mesh";
-import type { CementingReportExtras, CentralizationReportData } from "./cementing-report-data";
+import type { CementingReportExtras, CentralizationReportData, ReportFigure, DisplacementReportData } from "./cementing-report-data";
 const f = (v: unknown, n = 2) => typeof v === "number" && Number.isFinite(v) ? v.toFixed(n) : "не задано";
 const p = (text: string) => new Paragraph({ spacing: { after: 100 }, children: [new TextRun({ text: text.replace(/[—–]/g, "-"), size: 20, font: "Calibri" })] });
 const h = (text: string) => new Paragraph({ text, heading: HeadingLevel.HEADING_2, keepNext: true, spacing: { before: 200, after: 100 } });
@@ -178,15 +178,7 @@ export function buildCementingReportExtras(w:WellData,extras:CementingReportExtr
     if (s.worst.length) out.push(reportDataTable(["Риск от MD, м", "До MD, м", "Минимальный охват, %"], s.worst.map(x =>
       [f(x.topMD, 1), f(x.bottomMD, 1), f(x.minCoverage * 100, 1)])));
   }
- for(const figure of extras.figures??[]){
-   if(!allowedReportFigure(scope,selection,figure))continue;
-   const scale=Math.min(620/figure.width,650/figure.height);
-   try{
-     out.push(h(figure.title));
-     if(extras.displacement&&/Замещение|Карта состава/.test(figure.title))out.push(new Paragraph({keepNext:true,children:extras.displacement.result.fluids.map((fluid,i)=>new TextRun({text:"● "+fluid.name+"   ",color:(extras.displacement!.meta.colors[i]??"#64748b").replace("#",""),size:18}))}));
-     out.push(new Paragraph({alignment:AlignmentType.CENTER,children:[new ImageRun({data:Uint8Array.from(atob(figure.dataUrl.split(',')[1]),c=>c.charCodeAt(0)),transformation:{width:Math.round(figure.width*scale),height:Math.round(figure.height*scale)}})]}));}
-   catch{out.push(p('Изображение недоступно: '+figure.title));}
- }
+ out.push(...buildReportFigureParagraphs((extras.figures??[]).filter(figure=>allowedReportFigure(scope,selection,figure)),extras.displacement));
  if(scope==='cementing'&&yes('relatedModules'))for(const s of extras.supplements??[]){
    // Only explicitly cementing-related supplements, never generic drilling or T&D tabs.
    if(/центрир|дохожд|Torque|спуск колонн|паспорта/i.test(s.title))continue;
@@ -196,4 +188,17 @@ export function buildCementingReportExtras(w:WellData,extras:CementingReportExtr
  const separated:typeof out=[];
  for(const item of out){if(item instanceof Table && separated[separated.length-1] instanceof Table)separated.push(new Paragraph({spacing:{before:0,after:0},children:[new TextRun({text:'',size:2})]}));separated.push(item);}
  return separated;
+}
+
+
+export function buildReportFigureParagraphs(figures:ReportFigure[],displacement?:DisplacementReportData|null):Paragraph[]{
+  return figures.flatMap(figure=>{
+    const scale=Math.min(620/figure.width,650/figure.height);
+    try{
+      const image=new ImageRun({data:Uint8Array.from(atob(figure.dataUrl.split(',')[1]),c=>c.charCodeAt(0)),transformation:{width:Math.round(figure.width*scale),height:Math.round(figure.height*scale)},altText:{title:figure.title,description:figure.title,name:figure.title}});
+      const legend=displacement?.result&&/^(Замещение|Карта состава)/.test(figure.title)
+        ?[new Paragraph({keepNext:true,children:displacement.result.fluids.map((fluid,i)=>new TextRun({text:"● "+fluid.name+"   ",color:(displacement.meta.colors[i]??"#64748b").replace("#",""),size:18}))})]:[];
+      return [h(figure.title),...legend,new Paragraph({alignment:AlignmentType.CENTER,children:[image]})];
+    }catch{return [p('Изображение недоступно: '+figure.title)];}
+  });
 }

@@ -43,7 +43,12 @@ export default function JobSignatureSection({ plan, series, hasTime, snapshot, w
   const stride = Math.max(1, Math.ceil(rows.length / 3000));
   const plot = rows.filter((row, i) => i % stride === 0 || i === rows.length - 1
     || i > 0 && (rows[i - 1].factReturn === null) !== (row.factReturn === null));
-  const atStage = (time: number) => plan.stageBoundaries.findLast(stage => stage.time <= time)?.label;
+  const atStage = (time: number) => {
+    for (let i = plan.stageBoundaries.length - 1; i >= 0; i--) {
+      const stage = plan.stageBoundaries[i];
+      if (stage.time <= time) return stage.label;
+    }
+  };
   const scenarioButton = async () => {
     setBusy(true);
     setError('');
