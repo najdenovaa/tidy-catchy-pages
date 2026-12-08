@@ -25,14 +25,14 @@ import { equipmentSignature } from "./equipment-library";
 import { equipmentReferenceText } from "./equipment-library-reference";
 import { fluidReferenceText } from "./fluid-library";
 import { cavernIntervalCoeff, boreDiameterAtDepth } from "./well-geometry";
-import { reportFigureItem, reportIncludes, type ReportSelection } from "./cementing-report-options";
+import { allowedReportFigure, reportFigureItem, reportIncludes, type ReportSelection } from "./cementing-report-options";
 import { equipmentMaterialInventory, centralizerMaterialGeometryKey } from "./materials-equipment-inventory";
 import { centralizerInventory } from "./cementing-equipment";
 import { FLEET_SCHEMES } from "./cement-fleet-catalog";
 import { materialLabel, cementProduct } from "./cement-product-catalog";
 import { EQUIPMENT_LABELS, equipmentDetails, equipmentWarnings } from "./cementing-equipment";
 import { fixedReportTable, REPORT_TEXT_WIDTH, reportPageProperties } from "./report-layout";
-import { buildCementingReportExtras } from "./cementing-report-sections";
+import { buildCementingReportExtras, buildReportFigureParagraphs } from "./cementing-report-sections";
 import type { CementingReportExtras } from "./cementing-report-data";
 import { foamReportChildren } from './foam-cement-report';
 import type { FoamReportBundle } from './foam-cement-types';
@@ -1126,6 +1126,13 @@ export async function exportToDocx(
   const mechanicalFigureKeys=new Set(mechanical?mechanicsFigures(mechanical,wellData).map(p=>p.sourceKey):[]);
   const thermalFigureKeys=new Set(thermal?thermalFigures(thermal,wellData).map(p=>p.sourceKey):[]);
   const reportExtras=options?.extras?{...options.extras,figures:options.extras.figures?.filter(f=>(!['axialHistory','sheathHistory'].includes(f.reportItem??'')||mechanicalFigureKeys.has(f.sourceKey))&&(f.reportItem!=='thermal'||thermalFigureKeys.has(f.sourceKey))&&(f.reportItem!=='fluidLab'||f.sourceKey===labAnalysis.sourceKey)&&(f.reportItem!=='displacementPlacement'||!!placementKey&&f.sourceKey===placementKey)&&(f.reportItem!=='displacementSection'||!!currentSectionKey&&f.sourceKey===currentSectionKey)&&(!!historyData?.result||!['displacement3D','displacementMap','displacementHistory'].includes(f.reportItem??reportFigureItem(f.title)??''))&&(f.reportItem!=='pipeHistory'||pipeKeys.has(f.sourceKey!))&&(f.reportItem!=='displacementHistory'||historyKeys.has(f.sourceKey!))&&(!f.title.startsWith('Реологическая иерархия:')||currentHierarchyKeys.has(f.sourceKey!))&&(f.reportItem!=='selectedDepth'||!!freshObservation&&f.sourceKey===selectedDepthKey)&&(f.reportItem!=='foam'||!!freshFoam&&f.sourceKey===foamReportKey(freshFoam)))}:undefined;
+  const illustratedItems=new Set(['centralizer3D','centralizerSection','bladeProfile','standoff','turbulator3D','displacementPlacement','displacementSection','displacement3D','displacementMap']);
+  const isIllustration=(f:NonNullable<CementingReportExtras['figures']>[number])=>illustratedItems.has(f.reportItem??reportFigureItem(f.title)??'');
+  if(reportExtras?.figures){
+    const illustrations=reportExtras.figures.filter(f=>isIllustration(f)&&allowedReportFigure('cementing',selection,f));
+    if(illustrations.length)sections.splice(1,0,{properties:reportPageProperties(),children:[sectionTitle('Иллюстрации по программе цементирования'),...buildReportFigureParagraphs(illustrations,historyData)]});
+    reportExtras.figures=reportExtras.figures.filter(f=>!isIllustration(f));
+  }
   const extraContent=buildCementingReportExtras(wellData,reportExtras,'cementing',selection);
   if(extraContent.length)sections.push({properties:reportPageProperties(),children:extraContent});
   const doc=new Document({styles:{default:{document:{run:{font:"Calibri",size:20}}}},sections});

@@ -6,7 +6,7 @@ import {buildCementingReportExtras} from './cementing-report-sections';
 import {buildCementingReportSvgs} from './cementing-report-figures';
 import {Document,Packer} from 'docx';
 import JSZip from 'jszip';
-import type {CentralizationReportData} from './cementing-report-data';
+import { resolveCentralizationReport,type CentralizationReportData} from './cementing-report-data';
 it('exports current swirl numbers and decay plots with an independent report selection',async()=>{
  const w={...getCementingExample().wellData,annularStandoffPct:100};
  const design={...defaultTurbulatorDesign(),points:[{id:'a',md:1000,bladesCount:6,bladeAngle:55,bladeHeight:15,bladeWidthMm:15}]};
@@ -18,4 +18,10 @@ it('exports current swirl numbers and decay plots with an independent report sel
  expect(await make(true)).toContain('Контрольный БР');expect(await make(false)).not.toContain('Контрольный БР');
  const figs=buildCementingReportSvgs(w,{centralization:c},'centralization');expect(figs.some(f=>f.reportItem==='turbulatorFlow')).toBe(true);
  expect(buildCementingReportSvgs(w,{centralization:c},'centralization',{turbulatorFlow:false}).some(f=>f.reportItem==='turbulatorFlow')).toBe(false);
+ const onlyTurbulator=resolveCentralizationReport({...c,calculated:false,results:[],turbulatorFlows:[]},w,1200)!;
+ const geometry=buildCementingReportSvgs(w,{centralization:onlyTurbulator},'cementing',{turbulatorFlow:false}).find(f=>f.reportItem==='turbulator3D');
+ expect(geometry?.svg).toContain('data-flow-mean="true"');
+ expect(geometry?.svg).toContain('<polygon');
+ expect(geometry?.svg).not.toContain('animateMotion');
+ expect(buildCementingReportSvgs(w,{centralization:onlyTurbulator},'cementing',{turbulator3D:false}).some(f=>f.reportItem==='turbulator3D')).toBe(false);
 });
