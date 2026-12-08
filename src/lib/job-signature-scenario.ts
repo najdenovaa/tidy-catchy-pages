@@ -2,7 +2,13 @@ import { annularVolumeForInterval, calculatePressureProfile, type PressureProfil
 import type { CementingSnapshot } from './cementing-normalizers';
 
 function beforeStop(result: PressureProfileResult) {
-  const point = result.points.findLast(frame => frame.time <= result.stopTime);
+  let point: PressureProfileResult['points'][number] | undefined;
+  for (let i = result.points.length - 1; i >= 0; i--) {
+    if (result.points[i].time <= result.stopTime) {
+      point = result.points[i];
+      break;
+    }
+  }
   const cements = point?.transportColumns?.annulus.filter(portion => portion.fluidType === 'cement') ?? [];
   return { pressureMPa: point?.surfacePressure ?? null,
     topMD: cements.length ? cements.reduce((top, portion) => Math.min(top, portion.topMD), Infinity) : null };
